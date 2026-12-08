@@ -1,0 +1,42 @@
+[settings]
+locked = true
+lockfile = true
+experimental = true
+github_attestations = false
+slsa = false
+github.slsa = false
+github.github_attestations = false
+aqua.github_attestations = false
+aqua.cosign = false
+aqua.slsa = false
+aqua.minisign = false
+
+[tools]
+"github:bonisoft3/bayt" = "0.80.0"
+"github:bonisoft3/pronto" = "1.36.0"
+"github:bonisoft3/sayt" = "0.51.1"
+"github:go-task/task" = "v3.54.0"
+"github:nushell/nushell" = "0.116.1"
+# The repo-wide CUE pin; exports must be byte-identical everywhere.
+"github:cue-lang/cue" = "0.18.0"
+# Runs the build (plugins/pronto/cli/build.ts) and the tests.
+"github:denoland/deno" = "v2.9.7"
+# The utilities' rules and pronto's chart interpreter.
+rust = "1.94.1"
+# Compiles the host and libuv, and links the binary: the host is written for
+# 0.17's API.
+zig = "0.17.1"
+
+# Checks Pronto.lean and runs the Lean 4 differential test against recorded ledgers.
+[tools."http:lean4"]
+version = "4.36.0"
+bin_path = "bin"
+strip_components = 1
+url = "https://github.com/leanprover/lean4/releases/download/v{{ version }}/lean-{{ version }}-{{ os(macos='darwin') }}{{ arch(x64='', arm64='_aarch64') }}.zip"
+
+[tools."http:lean4".platforms]
+linux-x64 = { url = "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.zip" }
+linux-arm64 = { url = "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux_aarch64.zip" }
+macos-x64 = { url = "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-darwin.zip" }
+macos-arm64 = { url = "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-darwin_aarch64.zip" }
+windows-x64 = { url = "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-windows.zip" }

@@ -1,0 +1,5 @@
+/dist/
+/target/
+/guest/target/
+/.task/
+/mise.local.lock

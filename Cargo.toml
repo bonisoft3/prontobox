@@ -1,0 +1,21 @@
+[workspace]
+members = [".", "abi"]
+resolver = "2"
+
+# The release asset: wc's inner loop counts a gigabyte in a fifth of a second
+# at opt-level 3.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[package]
+name = "prontobox"
+version = "0.1.0"
+edition = "2021"
+
+# The rules: pure, as pronto-cli is.
+[dependencies]
+pronto-cli = { path = "../../plugins/pronto/cli/core" }

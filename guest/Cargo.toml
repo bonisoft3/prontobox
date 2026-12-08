@@ -1,0 +1,36 @@
+[workspace]
+members = ["."]
+resolver = "2"
+
+[package]
+name = "prontobox-guest"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+prontobox = { path = ".." }
+pronto-cli = { path = "../../../plugins/pronto/cli/core" }
+yash-env = "=0.14.0"
+yash-syntax = "=0.21.0"
+yash-semantics = "=0.16.0"
+yash-builtin = { version = "=0.17.0", features = ["yash-semantics"] }
+yash-executor = "=1.0.1"
+enumset = "1.1.15"
+regex = { version = "=1.11.1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+similar = { version = "=2.7.0", default-features = false, features = ["bytes"] }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+crabz2 = "=0.7.0"
+lzma-rs = "=0.3.0"
+
+[patch.crates-io]
+errno = { path = "errno-shim" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
