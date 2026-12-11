@@ -40,8 +40,7 @@
               "stop": true,
               "cmds": [
                 {
-                  "use": "./integrate.nu",
-                  "do": "integrate"
+                  "do": "use tools.nu [run-mise]; use integrate.nu; load-env (run-mise env --json | from json | reject -o PATH Path); integrate"
                 }
               ]
             },
