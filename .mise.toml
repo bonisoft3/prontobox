@@ -13,7 +13,7 @@ aqua.minisign = false
 
 [tools]
 "github:bonisoft3/bayt" = "0.81.0"
-"github:bonisoft3/pronto" = "1.39.0"
+"github:bonisoft3/pronto" = "1.41.0"
 "github:bonisoft3/sayt" = "0.51.1"
 "github:go-task/task" = "v3.54.0"
 "github:nushell/nushell" = "0.116.1"

@@ -1,9 +1,6 @@
-// Mirror-only module declaration. Copybara stages this file from
-// .mirror/cue.mod/ to the bonisoft3/prontobox root as
-// cue.mod/module.cue. In the monorepo prontobox's CUE resolves against the
-// root cue.mod (bonisoft.org), which is HEAD; copybara rewrites its imports
-// to github.com/bonisoft3/*, and the mirror resolves them from the Central
-// Registry at the versions below, the ones .mise.toml installs.
+// This tree's module in the monorepo and in its mirror. The releases under
+// `deps` are what the mirror resolves from the Central Registry; in the
+// monorepo local-module.cue replaces each with the checkout's tree.
 module: "github.com/bonisoft3/prontobox@v0"
 
 language: {
@@ -20,15 +17,15 @@ deps: {
 		default: true
 	}
 	"github.com/bonisoft3/mecha@v0": {
-		v:       "v0.55.0"
+		v:       "v0.57.0"
 		default: true
 	}
 	"github.com/bonisoft3/omnishell@v0": {
-		v:       "v0.55.0"
+		v:       "v0.57.0"
 		default: true
 	}
 	"github.com/bonisoft3/pronto@v1": {
-		v:       "v1.39.1"
+		v:       "v1.41.1"
 		default: true
 	}
 	"github.com/bonisoft3/sayt@v0": {

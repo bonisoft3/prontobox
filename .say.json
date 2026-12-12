@@ -1,0 +1,130 @@
+{
+  "say": {
+    "integrate": {
+      "args": "--bake --no-up",
+      "rulemap": {
+        "builtin": {
+          "stop": true,
+          "cmds": [
+            {
+              "do": "use tools.nu [run-mise]; use integrate.nu; load-env (run-mise env --json | from json | reject -o PATH Path); integrate"
+            }
+          ]
+        },
+        "host": {
+          "platform": "host",
+          "stop": true,
+          "cmds": [
+            {
+              "use": "./bayt-task.nu",
+              "do": "bayt-task integrate --generate"
+            }
+          ]
+        }
+      }
+    },
+    "lint": {
+      "rulemap": {
+        "auto-cue": null,
+        "builtin": {
+          "stop": true,
+          "cmds": [
+            {
+              "use": "./bayt-task.nu",
+              "do": "bayt-task lint --generate"
+            }
+          ]
+        }
+      }
+    },
+    "self": {
+      "version": "v0.51.1"
+    },
+    "build": {
+      "rulemap": {
+        "builtin": {
+          "stop": true,
+          "cmds": [
+            {
+              "use": "./bayt-task.nu",
+              "do": "bayt-task build --generate"
+            }
+          ]
+        }
+      }
+    },
+    "release": {
+      "platform": "github",
+      "rulemap": {
+        "builtin": null,
+        "release": {
+          "cmds": [
+            {
+              "do": "use tools.nu [run-mise]; let pronto = (run-mise where github:bonisoft3/pronto | str trim); run-mise exec -- deno run -A --config ($pronto | path join deno.json) --lock ($pronto | path join deno.lock) --frozen ($pronto | path join cli/build.ts) . --all --package"
+            },
+            {
+              "do": "if ($env.SAY_RELEASE_ARGS_SNAPSHOT? | default \"\") in [\"\" \"false\" \"0\"] { release --skip=validate --clean } else { release --snapshot --skip=validate --clean }",
+              "use": "./release.nu"
+            },
+            {
+              "do": "if ($env.SAY_RELEASE_ARGS_SNAPSHOT? | default \"\") in [\"\" \"false\" \"0\"] { use semver.nu [tag-on-head]; let tag = (tag-on-head); if ($tag | is-empty) { error make {msg: \"no release tag on HEAD to push\"} }; git push origin $tag }"
+            }
+          ],
+          "platform": "github"
+        }
+      }
+    },
+    "generate": {
+      "rulemap": {
+        "auto-bayt": null,
+        "auto-cue": null,
+        "auto-gomplate": null,
+        "builtin": {
+          "stop": true,
+          "cmds": [
+            {
+              "use": "./bayt-task.nu",
+              "do": "bayt-task generate"
+            }
+          ]
+        }
+      }
+    },
+    "test": {
+      "rulemap": {
+        "builtin": {
+          "stop": true,
+          "cmds": [
+            {
+              "use": "./bayt-task.nu",
+              "do": "bayt-task test --generate"
+            }
+          ]
+        }
+      }
+    },
+    "launch": {
+      "rulemap": {
+        "builtin": {
+          "stop": true,
+          "cmds": [
+            {
+              "use": "./bayt-task.nu",
+              "do": "bayt-task launch-action --generate"
+            }
+          ]
+        },
+        "host": {
+          "platform": "host",
+          "stop": true,
+          "cmds": [
+            {
+              "use": "./bayt-task.nu",
+              "do": "bayt-task launch --generate"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
