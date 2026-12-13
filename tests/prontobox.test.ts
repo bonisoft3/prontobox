@@ -147,6 +147,13 @@ Deno.test("du totals as du -b does", async (t) => {
     const r = await run(work, path.basename(binary), ["du", "t"]);
     assert.equal(sorted(r.stdout), await expectedDu(work, "t"));
   });
+  await t.step("-c counts an operand as often as it is named", async () => {
+    // Totals read from a keyed stream hold each path once; GNU du's grand
+    // total sums the operands, so `du -sc t t` is twice t.
+    const t1 = Number((await run(work, "du", ["-s", "t"])).stdout.split("\t")[0]);
+    const r = await run(work, "du", ["-sc", "t", "t"]);
+    assert.equal(r.stdout.trim().split("\n").at(-1), `${2 * t1}\ttotal`);
+  });
   await t.step("a missing path", async () => {
     const r = await run(work, "du", ["nope"]);
     assert.equal(r.code, 1);
@@ -1070,6 +1077,20 @@ Deno.test("sleep and usleep honor real delays, virtual --fast-time, and replay",
   assert.equal((await run(work, "usleep", ["0"])).code, 0);
   assert.equal((await run(work, "usleep", ["--fast-time", "5000000"])).code, 0);
   assert.equal((await run(work, "usleep", ["bad"])).code, 1);
+});
+
+// A guest ran ls by forwarding its stream refresh and answering the delta to
+// its own chart, which took none, and treated the utilities' context records
+// as requests: du, rm and ls failed inside sh, env and xargs alone.
+Deno.test("utilities with state run inside the guests that launch them", async () => {
+  const work = await scratch({ "d/a": "12", "d/s/b": "345", "x/one": "1" });
+  const viaSh = await run(work, "sh", ["-c", "du -s d; rm -r x; ls d"]);
+  assert.equal(viaSh.code, 0, viaSh.stderr);
+  assert.equal(viaSh.stdout, "5\td\na\ns\n");
+  const viaEnv = await run(work, "env", ["ls", "-S", "d"]);
+  assert.equal(viaEnv.stdout, "s\na\n");
+  const viaXargs = await run(work, "xargs", ["du", "-s"], enc("d\n"));
+  assert.equal(viaXargs.stdout, "5\td\n");
 });
 
 Deno.test("time, timeout, and watch compose virtual time and inner commands", async () => {

@@ -1,5 +1,54 @@
 {
   "name": "prontobox",
+  "state": {
+    "tables": [
+      "CREATE TABLE \"entry\"(\"path\" TEXT NOT NULL CHECK (length(path) > 0), \"parent\" TEXT, \"kind\" INTEGER NOT NULL, \"size\" INTEGER NOT NULL CHECK (size >= 0), PRIMARY KEY(\"path\"))",
+      "CREATE TABLE \"total\"(\"path\" TEXT NOT NULL, \"kind\" INTEGER NOT NULL, \"total\" INTEGER NOT NULL, PRIMARY KEY(\"path\"))",
+      "CREATE TABLE \"sort_order\"(\"id\" INTEGER NOT NULL, \"sort\" TEXT NOT NULL CHECK (sort IN ('name', 'size', 'time', 'ext', 'unsorted')), \"reverse\" INTEGER NOT NULL CHECK (reverse IN (0, 1)), PRIMARY KEY(\"id\"))",
+      "CREATE TABLE \"listed\"(\"seq\" INTEGER NOT NULL, \"section\" INTEGER NOT NULL, \"name\" TEXT NOT NULL, \"ext\" TEXT GENERATED ALWAYS AS (CASE WHEN length(rtrim(name, replace(name, '.', ''))) > 1 THEN substr(name, length(rtrim(name, replace(name, '.', ''))) + 1) ELSE '' END) STORED, \"kind\" INTEGER NOT NULL, \"mode\" INTEGER NOT NULL, \"nlink\" INTEGER NOT NULL, \"uid\" INTEGER NOT NULL, \"gid\" INTEGER NOT NULL, \"ino\" INTEGER NOT NULL, \"size\" INTEGER NOT NULL, \"size_text\" TEXT NOT NULL, \"time\" INTEGER NOT NULL, \"link\" TEXT, PRIMARY KEY(\"seq\"))",
+      "CREATE TABLE \"heading\"(\"section\" INTEGER NOT NULL, \"header\" TEXT NOT NULL, PRIMARY KEY(\"section\"))",
+      "CREATE TABLE \"line\"(\"section\" INTEGER NOT NULL, \"rank\" INTEGER NOT NULL, \"name\" TEXT NOT NULL, \"kind\" INTEGER, \"mode\" INTEGER, \"nlink\" INTEGER, \"uid\" INTEGER, \"gid\" INTEGER, \"size_text\" TEXT, \"time\" INTEGER, \"ino\" INTEGER, \"link\" TEXT, \"ino_w\" INTEGER, \"nlink_w\" INTEGER, \"size_w\" INTEGER, PRIMARY KEY(\"section\", \"rank\"))",
+      "CREATE TABLE \"doomed\"(\"seq\" INTEGER NOT NULL, \"path\" TEXT NOT NULL CHECK (length(path) > 0), \"kind\" INTEGER NOT NULL, \"size\" INTEGER NOT NULL, \"mtime\" INTEGER NOT NULL, PRIMARY KEY(\"seq\"))",
+      "CREATE TABLE \"removal\"(\"rank\" INTEGER NOT NULL, \"path\" TEXT NOT NULL, \"kind\" INTEGER NOT NULL, \"size\" INTEGER NOT NULL, \"mtime\" INTEGER NOT NULL, PRIMARY KEY(\"rank\"))",
+      "CREATE INDEX \"idx_entry_parent\" ON \"entry\"(parent)",
+      "INSERT INTO \"sort_order\"(\"id\", \"sort\", \"reverse\") VALUES(1, 'name', 0)"
+    ],
+    "streams": {
+      "totals": {
+        "sink": "total",
+        "key": [
+          "path"
+        ],
+        "sql": "WITH RECURSIVE own(dir, size) AS (\n  SELECT parent, sum(size) FROM entry WHERE kind <> 2 AND parent IS NOT NULL GROUP BY parent\n), up(dir, size) AS (\n  SELECT dir, size FROM own\n  UNION ALL\n  SELECT e.parent, up.size FROM up JOIN entry e ON e.path = up.dir WHERE e.parent IS NOT NULL\n)\nSELECT e.path, e.kind, CASE WHEN e.kind = 2 THEN coalesce(t.total, 0) ELSE e.size END\nFROM entry e LEFT JOIN (SELECT dir, sum(size) AS total FROM up GROUP BY dir) t ON t.dir = e.path"
+      },
+      "listing": {
+        "sink": "line",
+        "key": [
+          "section",
+          "rank"
+        ],
+        "sql": "WITH ranked AS (\n  SELECT l.*, o.reverse,\n    row_number() OVER (PARTITION BY l.section ORDER BY\n      CASE o.sort WHEN 'size' THEN -l.size WHEN 'time' THEN -l.time ELSE 0 END,\n      CASE o.sort WHEN 'ext' THEN l.ext ELSE '' END,\n      CASE o.sort WHEN 'unsorted' THEN '' ELSE l.name END,\n      l.seq) AS r,\n    count(*) OVER w AS n,\n    max(length(l.ino)) OVER w AS ino_w,\n    max(length(l.nlink)) OVER w AS nlink_w,\n    max(length(l.size_text)) OVER w AS size_w\n  FROM listed l CROSS JOIN sort_order o\n  WINDOW w AS (PARTITION BY l.section)\n)\nSELECT section, CASE WHEN reverse = 1 THEN n - r + 1 ELSE r END, name, kind, mode, nlink, uid, gid, size_text, time, ino, link, ino_w, nlink_w, size_w FROM ranked\nUNION ALL\nSELECT section, 0, header, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM heading"
+      },
+      "plan": {
+        "sink": "removal",
+        "key": [
+          "rank"
+        ],
+        "sql": "SELECT row_number() OVER (ORDER BY length(path) DESC, seq), path, kind, size, mtime FROM doomed"
+      }
+    },
+    "effects": [
+      "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 1 AND (entry.path = context.path OR (entry.path > context.path || '/' AND entry.path < context.path || '0'))))",
+      "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.listed = 1 AND entry.rowid IN (SELECT e.rowid FROM entry AS g JOIN entry AS e ON e.path = g.path OR (e.path > g.path || '/' AND e.path < g.path || '0') WHERE g.parent = context.path AND g.path NOT IN (SELECT path FROM temp.pronto_context WHERE listed = 0 AND gone = 0))))",
+      "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 0 AND context.listed = 0 AND context.kind <> 2 AND entry.path > context.path || '/' AND entry.path < context.path || '0'))",
+      "INSERT INTO \"entry\"(\"path\", \"parent\", \"kind\", \"size\") SELECT (context.path), (context.parent), (context.kind), (context.size) FROM temp.pronto_context AS context WHERE (context.gone = 0 AND context.listed = 0) ON CONFLICT(\"path\") DO UPDATE SET \"parent\" = excluded.\"parent\", \"kind\" = excluded.\"kind\", \"size\" = excluded.\"size\"",
+      "INSERT INTO \"sort_order\"(\"id\", \"sort\", \"reverse\") SELECT 1, (context.sort), (context.reverse) FROM temp.pronto_context AS context WHERE 1 ON CONFLICT(\"id\") DO UPDATE SET \"sort\" = excluded.\"sort\", \"reverse\" = excluded.\"reverse\"",
+      "INSERT INTO \"listed\"(\"seq\", \"section\", \"name\", \"kind\", \"mode\", \"nlink\", \"uid\", \"gid\", \"ino\", \"size\", \"size_text\", \"time\") SELECT (context.seq), (context.section), (context.name), (context.kind), (context.mode), (context.nlink), (context.uid), (context.gid), (context.ino), (context.size), (context.size_text), (context.time) FROM temp.pronto_context AS context WHERE (context.name IS NOT NULL)",
+      "INSERT INTO \"heading\"(\"section\", \"header\") SELECT (context.section), (context.header) FROM temp.pronto_context AS context WHERE (context.name IS NULL)",
+      "UPDATE \"listed\" SET \"link\" = (context.target) FROM temp.pronto_context AS context WHERE (listed.seq = context.seq)",
+      "INSERT INTO \"doomed\"(\"seq\", \"path\", \"kind\", \"size\", \"mtime\") SELECT (context.seq), (context.path), (context.kind), (context.size), (context.mtime) FROM temp.pronto_context AS context WHERE 1"
+    ]
+  },
   "watches": true,
   "charts": {
     "awk": {
@@ -17,20 +66,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -75,27 +124,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -121,20 +170,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -156,20 +205,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -213,20 +262,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -271,20 +320,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -333,20 +382,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -395,27 +444,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -441,20 +490,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -476,20 +525,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -513,34 +562,34 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "listing",
+              "reduce": "request_list",
               "guard": [
                 "to_list"
-              ],
-              "reduce": "request_list"
+              ]
             },
             {
               "target": "applying",
+              "reduce": "request_apply",
               "guard": [
                 "to_apply"
-              ],
-              "reduce": "request_apply"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -603,34 +652,34 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "listing",
+              "reduce": "request_list",
               "guard": [
                 "to_list"
-              ],
-              "reduce": "request_list"
+              ]
             },
             {
               "target": "applying",
+              "reduce": "request_apply",
               "guard": [
                 "to_apply"
-              ],
-              "reduce": "request_apply"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -693,34 +742,34 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "listing",
+              "reduce": "request_list",
               "guard": [
                 "to_list"
-              ],
-              "reduce": "request_list"
+              ]
             },
             {
               "target": "applying",
+              "reduce": "request_apply",
               "guard": [
                 "to_apply"
-              ],
-              "reduce": "request_apply"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -783,27 +832,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -829,20 +878,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -864,20 +913,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -901,27 +950,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -947,20 +996,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -982,20 +1031,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -1019,41 +1068,41 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_file",
+              "reduce": "request_read",
               "guard": [
                 "need_file"
-              ],
-              "reduce": "request_read"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "need_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "to_close"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -1117,78 +1166,78 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating_follow",
+              "reduce": "request_stat_follow",
               "guard": [
                 "to_stat_follow"
-              ],
-              "reduce": "request_stat_follow"
+              ]
             },
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "listing",
+              "reduce": "request_list",
               "guard": [
                 "to_list"
-              ],
-              "reduce": "request_list"
+              ]
             },
             {
               "target": "planning",
+              "reduce": "plan",
               "guard": [
                 "unplanned"
-              ],
-              "reduce": "plan"
+              ]
             },
             {
               "target": "finished",
+              "reduce": "print_plan",
               "guard": [
                 "dry_run"
-              ],
-              "reduce": "print_plan"
+              ]
             },
             {
               "target": "making_dir",
+              "reduce": "request_mkdir",
               "guard": [
                 "to_mkdir"
-              ],
-              "reduce": "request_mkdir"
+              ]
             },
             {
               "target": "reading_link",
+              "reduce": "request_readlink",
               "guard": [
                 "to_readlink"
-              ],
-              "reduce": "request_readlink"
+              ]
             },
             {
               "target": "opening_src",
+              "reduce": "request_open_src",
               "guard": [
                 "to_copy_file"
-              ],
-              "reduce": "request_open_src"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "planning": {
-          "final": false,
           "always": [
             {
               "target": "deciding"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating_follow": {
@@ -1309,20 +1358,20 @@
           }
         },
         "chunk_src": {
-          "final": false,
           "always": [
             {
               "target": "closing_src",
+              "reduce": "request_close_src",
               "guard": [
                 "copy_eof"
-              ],
-              "reduce": "request_close_src"
+              ]
             },
             {
               "target": "writing_temp",
               "reduce": "request_write_temp"
             }
           ],
+          "final": false,
           "on": {}
         },
         "writing_temp": {
@@ -1353,26 +1402,26 @@
           }
         },
         "committed": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "refuse",
               "guard": [
                 "conflicted"
-              ],
-              "reduce": "refuse"
+              ]
             },
             {
               "target": "setting_meta",
+              "reduce": "request_set_meta",
               "guard": [
                 "to_set_meta"
-              ],
-              "reduce": "request_set_meta"
+              ]
             },
             {
               "target": "deciding"
             }
           ],
+          "final": false,
           "on": {}
         },
         "setting_meta": {
@@ -1405,20 +1454,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -1467,27 +1516,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -1513,20 +1562,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -1548,20 +1597,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -1585,19 +1634,19 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "failed"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "waiting"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -1630,20 +1679,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -1688,20 +1737,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -1746,20 +1795,20 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "request",
               "guard": [
                 "to_req"
-              ],
-              "reduce": "request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -1796,20 +1845,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -1878,20 +1927,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -1936,58 +1985,77 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "watching",
+              "reduce": "request_watch",
               "guard": [
                 "to_watch"
-              ],
-              "reduce": "request_watch"
+              ]
             },
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "listing",
+              "reduce": "request_list",
               "guard": [
                 "to_list"
-              ],
-              "reduce": "request_list"
+              ]
             },
             {
+              "actions": [
+                {
+                  "name": "refresh",
+                  "stream": "totals"
+                }
+              ],
               "target": "reporting",
               "guard": [
                 "unreported"
-              ],
-              "reduce": "report"
+              ]
             },
             {
-              "target": "waiting",
+              "actions": [
+                {
+                  "name": "refresh",
+                  "stream": "totals"
+                }
+              ],
+              "target": "refreshing",
               "guard": [
                 "watch_mode"
-              ],
-              "reduce": "print_changes"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "reporting": {
           "final": false,
-          "always": [
-            {
-              "target": "deciding"
+          "on": {
+            "delta": {
+              "target": "deciding",
+              "reduce": "report"
             }
-          ],
-          "on": {}
+          }
+        },
+        "refreshing": {
+          "final": false,
+          "on": {
+            "delta": {
+              "target": "waiting",
+              "reduce": "print_changes"
+            }
+          }
         },
         "watching": {
           "final": false,
@@ -2004,10 +2072,46 @@
           "final": false,
           "on": {
             "entries": {
+              "actions": [
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 1 AND (entry.path = context.path OR (entry.path > context.path || '/' AND entry.path < context.path || '0'))))",
+                  "name": "write"
+                },
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.listed = 1 AND entry.rowid IN (SELECT e.rowid FROM entry AS g JOIN entry AS e ON e.path = g.path OR (e.path > g.path || '/' AND e.path < g.path || '0') WHERE g.parent = context.path AND g.path NOT IN (SELECT path FROM temp.pronto_context WHERE listed = 0 AND gone = 0))))",
+                  "name": "write"
+                },
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 0 AND context.listed = 0 AND context.kind <> 2 AND entry.path > context.path || '/' AND entry.path < context.path || '0'))",
+                  "name": "write"
+                },
+                {
+                  "effect": "INSERT INTO \"entry\"(\"path\", \"parent\", \"kind\", \"size\") SELECT (context.path), (context.parent), (context.kind), (context.size) FROM temp.pronto_context AS context WHERE (context.gone = 0 AND context.listed = 0) ON CONFLICT(\"path\") DO UPDATE SET \"parent\" = excluded.\"parent\", \"kind\" = excluded.\"kind\", \"size\" = excluded.\"size\"",
+                  "name": "write"
+                }
+              ],
               "target": "deciding",
               "reduce": "observe_path"
             },
             "error": {
+              "actions": [
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 1 AND (entry.path = context.path OR (entry.path > context.path || '/' AND entry.path < context.path || '0'))))",
+                  "name": "write"
+                },
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.listed = 1 AND entry.rowid IN (SELECT e.rowid FROM entry AS g JOIN entry AS e ON e.path = g.path OR (e.path > g.path || '/' AND e.path < g.path || '0') WHERE g.parent = context.path AND g.path NOT IN (SELECT path FROM temp.pronto_context WHERE listed = 0 AND gone = 0))))",
+                  "name": "write"
+                },
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 0 AND context.listed = 0 AND context.kind <> 2 AND entry.path > context.path || '/' AND entry.path < context.path || '0'))",
+                  "name": "write"
+                },
+                {
+                  "effect": "INSERT INTO \"entry\"(\"path\", \"parent\", \"kind\", \"size\") SELECT (context.path), (context.parent), (context.kind), (context.size) FROM temp.pronto_context AS context WHERE (context.gone = 0 AND context.listed = 0) ON CONFLICT(\"path\") DO UPDATE SET \"parent\" = excluded.\"parent\", \"kind\" = excluded.\"kind\", \"size\" = excluded.\"size\"",
+                  "name": "write"
+                }
+              ],
               "target": "deciding",
               "reduce": "lose_path"
             }
@@ -2017,10 +2121,46 @@
           "final": false,
           "on": {
             "entries": {
+              "actions": [
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 1 AND (entry.path = context.path OR (entry.path > context.path || '/' AND entry.path < context.path || '0'))))",
+                  "name": "write"
+                },
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.listed = 1 AND entry.rowid IN (SELECT e.rowid FROM entry AS g JOIN entry AS e ON e.path = g.path OR (e.path > g.path || '/' AND e.path < g.path || '0') WHERE g.parent = context.path AND g.path NOT IN (SELECT path FROM temp.pronto_context WHERE listed = 0 AND gone = 0))))",
+                  "name": "write"
+                },
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 0 AND context.listed = 0 AND context.kind <> 2 AND entry.path > context.path || '/' AND entry.path < context.path || '0'))",
+                  "name": "write"
+                },
+                {
+                  "effect": "INSERT INTO \"entry\"(\"path\", \"parent\", \"kind\", \"size\") SELECT (context.path), (context.parent), (context.kind), (context.size) FROM temp.pronto_context AS context WHERE (context.gone = 0 AND context.listed = 0) ON CONFLICT(\"path\") DO UPDATE SET \"parent\" = excluded.\"parent\", \"kind\" = excluded.\"kind\", \"size\" = excluded.\"size\"",
+                  "name": "write"
+                }
+              ],
               "target": "deciding",
               "reduce": "reconcile"
             },
             "error": {
+              "actions": [
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 1 AND (entry.path = context.path OR (entry.path > context.path || '/' AND entry.path < context.path || '0'))))",
+                  "name": "write"
+                },
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.listed = 1 AND entry.rowid IN (SELECT e.rowid FROM entry AS g JOIN entry AS e ON e.path = g.path OR (e.path > g.path || '/' AND e.path < g.path || '0') WHERE g.parent = context.path AND g.path NOT IN (SELECT path FROM temp.pronto_context WHERE listed = 0 AND gone = 0))))",
+                  "name": "write"
+                },
+                {
+                  "effect": "DELETE FROM \"entry\" WHERE rowid IN (SELECT \"entry\".rowid FROM temp.pronto_context AS context CROSS JOIN \"entry\" WHERE (context.gone = 0 AND context.listed = 0 AND context.kind <> 2 AND entry.path > context.path || '/' AND entry.path < context.path || '0'))",
+                  "name": "write"
+                },
+                {
+                  "effect": "INSERT INTO \"entry\"(\"path\", \"parent\", \"kind\", \"size\") SELECT (context.path), (context.parent), (context.kind), (context.size) FROM temp.pronto_context AS context WHERE (context.gone = 0 AND context.listed = 0) ON CONFLICT(\"path\") DO UPDATE SET \"parent\" = excluded.\"parent\", \"kind\" = excluded.\"kind\", \"size\" = excluded.\"size\"",
+                  "name": "write"
+                }
+              ],
               "target": "deciding",
               "reduce": "lose_listing"
             }
@@ -2066,35 +2206,13 @@
       "initial": "idle",
       "fuel": 10000,
       "states": {
-        "idle": {
-          "final": false,
-          "on": {
-            "start": {
-              "target": "running",
-              "reduce": "start"
-            }
-          }
-        },
-        "running": {
-          "final": false,
-          "always": [
-            {
-              "target": "waiting",
-              "guard": [
-                "needs_host"
-              ],
-              "reduce": "emit_request"
-            },
-            {
-              "target": "finished",
-              "reduce": "finish"
-            }
-          ],
-          "on": {}
-        },
         "waiting": {
           "final": false,
           "on": {
+            "delta": {
+              "target": "running",
+              "reduce": "deliver"
+            },
             "done": {
               "target": "running",
               "reduce": "deliver"
@@ -2117,6 +2235,32 @@
             }
           }
         },
+        "idle": {
+          "final": false,
+          "on": {
+            "start": {
+              "target": "running",
+              "reduce": "start"
+            }
+          }
+        },
+        "running": {
+          "always": [
+            {
+              "target": "waiting",
+              "reduce": "emit_request",
+              "guard": [
+                "needs_host"
+              ]
+            },
+            {
+              "target": "finished",
+              "reduce": "finish"
+            }
+          ],
+          "final": false,
+          "on": {}
+        },
         "finished": {
           "final": true,
           "on": {}
@@ -2138,27 +2282,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -2184,20 +2328,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -2219,20 +2363,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -2296,27 +2440,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "listing",
+              "reduce": "request_list",
               "guard": [
                 "to_list"
-              ],
-              "reduce": "request_list"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -2366,27 +2510,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -2412,20 +2556,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -2447,20 +2591,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -2484,20 +2628,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -2546,20 +2690,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -2608,20 +2752,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -2670,27 +2814,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -2716,20 +2860,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -2751,20 +2895,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -2788,27 +2932,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -2834,20 +2978,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -2869,20 +3013,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -2906,20 +3050,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -2964,41 +3108,41 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "unlinking",
+              "reduce": "request_unlink",
               "guard": [
                 "to_unlink"
-              ],
-              "reduce": "request_unlink"
+              ]
             },
             {
               "target": "symlinking",
+              "reduce": "request_symlink",
               "guard": [
                 "to_symlink"
-              ],
-              "reduce": "request_symlink"
+              ]
             },
             {
               "target": "linking",
+              "reduce": "request_link",
               "guard": [
                 "to_link"
-              ],
-              "reduce": "request_link"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -3064,62 +3208,83 @@
           "final": false,
           "on": {
             "start": {
+              "actions": [
+                {
+                  "effect": "INSERT INTO \"sort_order\"(\"id\", \"sort\", \"reverse\") SELECT 1, (context.sort), (context.reverse) FROM temp.pronto_context AS context WHERE 1 ON CONFLICT(\"id\") DO UPDATE SET \"sort\" = excluded.\"sort\", \"reverse\" = excluded.\"reverse\"",
+                  "name": "order"
+                }
+              ],
               "target": "deciding",
               "reduce": "read_args"
             }
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "listing",
+              "reduce": "request_list",
               "guard": [
                 "to_list"
-              ],
-              "reduce": "request_list"
+              ]
             },
             {
               "target": "reading_link",
+              "reduce": "request_readlink",
               "guard": [
                 "to_readlink"
-              ],
-              "reduce": "request_readlink"
+              ]
             },
             {
+              "actions": [
+                {
+                  "name": "refresh",
+                  "stream": "listing"
+                }
+              ],
               "target": "printing",
               "guard": [
                 "to_print"
-              ],
-              "reduce": "print_section"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "printing": {
           "final": false,
-          "always": [
-            {
-              "target": "deciding"
+          "on": {
+            "delta": {
+              "target": "deciding",
+              "reduce": "print_listing"
             }
-          ],
-          "on": {}
+          }
         },
         "stating": {
           "final": false,
           "on": {
             "entries": {
+              "actions": [
+                {
+                  "effect": "INSERT INTO \"listed\"(\"seq\", \"section\", \"name\", \"kind\", \"mode\", \"nlink\", \"uid\", \"gid\", \"ino\", \"size\", \"size_text\", \"time\") SELECT (context.seq), (context.section), (context.name), (context.kind), (context.mode), (context.nlink), (context.uid), (context.gid), (context.ino), (context.size), (context.size_text), (context.time) FROM temp.pronto_context AS context WHERE (context.name IS NOT NULL)",
+                  "name": "record"
+                },
+                {
+                  "effect": "INSERT INTO \"heading\"(\"section\", \"header\") SELECT (context.section), (context.header) FROM temp.pronto_context AS context WHERE (context.name IS NULL)",
+                  "name": "record"
+                }
+              ],
               "target": "deciding",
               "reduce": "observe_stat"
             },
@@ -3133,6 +3298,16 @@
           "final": false,
           "on": {
             "entries": {
+              "actions": [
+                {
+                  "effect": "INSERT INTO \"listed\"(\"seq\", \"section\", \"name\", \"kind\", \"mode\", \"nlink\", \"uid\", \"gid\", \"ino\", \"size\", \"size_text\", \"time\") SELECT (context.seq), (context.section), (context.name), (context.kind), (context.mode), (context.nlink), (context.uid), (context.gid), (context.ino), (context.size), (context.size_text), (context.time) FROM temp.pronto_context AS context WHERE (context.name IS NOT NULL)",
+                  "name": "record"
+                },
+                {
+                  "effect": "INSERT INTO \"heading\"(\"section\", \"header\") SELECT (context.section), (context.header) FROM temp.pronto_context AS context WHERE (context.name IS NULL)",
+                  "name": "record"
+                }
+              ],
               "target": "deciding",
               "reduce": "observe_list"
             },
@@ -3146,6 +3321,12 @@
           "final": false,
           "on": {
             "done": {
+              "actions": [
+                {
+                  "effect": "UPDATE \"listed\" SET \"link\" = (context.target) FROM temp.pronto_context AS context WHERE (listed.seq = context.seq)",
+                  "name": "link"
+                }
+              ],
               "target": "deciding",
               "reduce": "record_link"
             }
@@ -3172,27 +3353,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -3218,20 +3399,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -3253,20 +3434,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -3290,34 +3471,34 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "making",
+              "reduce": "request_mkdir",
               "guard": [
                 "to_make"
-              ],
-              "reduce": "request_mkdir"
+              ]
             },
             {
               "target": "setting_meta",
+              "reduce": "request_chmod",
               "guard": [
                 "to_chmod"
-              ],
-              "reduce": "request_chmod"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -3376,20 +3557,20 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "request",
               "guard": [
                 "to_req"
-              ],
-              "reduce": "request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -3426,20 +3607,20 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "request",
               "guard": [
                 "to_req"
-              ],
-              "reduce": "request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -3476,19 +3657,19 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "failed"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "rand_wait"
             }
           ],
+          "final": false,
           "on": {}
         },
         "rand_wait": {
@@ -3501,14 +3682,13 @@
           }
         },
         "after_rand": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "dry_run"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "making_dir",
@@ -3520,6 +3700,7 @@
               "target": "creating"
             }
           ],
+          "final": false,
           "on": {}
         },
         "making_dir": {
@@ -3558,7 +3739,6 @@
           }
         },
         "after_commit": {
-          "final": false,
           "always": [
             {
               "target": "rand_wait",
@@ -3571,6 +3751,7 @@
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -3594,85 +3775,85 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "planning",
+              "reduce": "plan",
               "guard": [
                 "unplanned"
-              ],
-              "reduce": "plan"
+              ]
             },
             {
               "target": "finished",
+              "reduce": "print_plan",
               "guard": [
                 "dry_run"
-              ],
-              "reduce": "print_plan"
+              ]
             },
             {
               "target": "renaming",
+              "reduce": "request_rename",
               "guard": [
                 "to_rename"
-              ],
-              "reduce": "request_rename"
+              ]
             },
             {
               "target": "listing",
+              "reduce": "request_list",
               "guard": [
                 "to_list"
-              ],
-              "reduce": "request_list"
+              ]
             },
             {
               "target": "making_dir",
+              "reduce": "request_mkdir",
               "guard": [
                 "to_mkdir"
-              ],
-              "reduce": "request_mkdir"
+              ]
             },
             {
               "target": "reading_link",
+              "reduce": "request_readlink",
               "guard": [
                 "to_readlink"
-              ],
-              "reduce": "request_readlink"
+              ]
             },
             {
               "target": "opening_src",
+              "reduce": "request_open_src",
               "guard": [
                 "to_copy_file"
-              ],
-              "reduce": "request_open_src"
+              ]
             },
             {
               "target": "unlinking",
+              "reduce": "request_unlink",
               "guard": [
                 "to_unlink"
-              ],
-              "reduce": "request_unlink"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "planning": {
-          "final": false,
           "always": [
             {
               "target": "deciding"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -3698,19 +3879,19 @@
           }
         },
         "renamed": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "refuse",
               "guard": [
                 "conflicted"
-              ],
-              "reduce": "refuse"
+              ]
             },
             {
               "target": "deciding"
             }
           ],
+          "final": false,
           "on": {}
         },
         "listing": {
@@ -3777,20 +3958,20 @@
           }
         },
         "chunk_src": {
-          "final": false,
           "always": [
             {
               "target": "closing_src",
+              "reduce": "request_close_src",
               "guard": [
                 "copy_eof"
-              ],
-              "reduce": "request_close_src"
+              ]
             },
             {
               "target": "writing_temp",
               "reduce": "request_write_temp"
             }
           ],
+          "final": false,
           "on": {}
         },
         "writing_temp": {
@@ -3850,27 +4031,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -3896,20 +4077,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -3931,20 +4112,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -3968,27 +4149,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -4014,20 +4195,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -4049,20 +4230,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -4086,27 +4267,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -4132,20 +4313,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -4167,20 +4348,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -4204,20 +4385,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -4262,19 +4443,19 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "failed"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "waiting"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -4327,19 +4508,19 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "failed"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "waiting"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -4372,20 +4553,20 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "resolving",
+              "reduce": "request_resolve",
               "guard": [
                 "to_resolve"
-              ],
-              "reduce": "request_resolve"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "resolving": {
@@ -4422,20 +4603,20 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "request",
               "guard": [
                 "to_req"
-              ],
-              "reduce": "request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -4472,27 +4653,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -4518,20 +4699,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -4553,20 +4734,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -4590,63 +4771,74 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "listing",
+              "reduce": "request_list",
               "guard": [
                 "to_list"
-              ],
-              "reduce": "request_list"
+              ]
             },
             {
+              "actions": [
+                {
+                  "name": "plan",
+                  "stream": "plan"
+                }
+              ],
               "target": "planning",
               "guard": [
                 "unplanned"
-              ],
-              "reduce": "plan"
+              ]
             },
             {
               "target": "finished",
+              "reduce": "print_plan",
               "guard": [
                 "dry_run"
-              ],
-              "reduce": "print_plan"
+              ]
             },
             {
               "target": "removing",
+              "reduce": "request_unlink",
               "guard": [
                 "to_remove"
-              ],
-              "reduce": "request_unlink"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "planning": {
           "final": false,
-          "always": [
-            {
-              "target": "deciding"
+          "on": {
+            "delta": {
+              "target": "deciding",
+              "reduce": "take_plan"
             }
-          ],
-          "on": {}
+          }
         },
         "stating": {
           "final": false,
           "on": {
             "entries": {
+              "actions": [
+                {
+                  "effect": "INSERT INTO \"doomed\"(\"seq\", \"path\", \"kind\", \"size\", \"mtime\") SELECT (context.seq), (context.path), (context.kind), (context.size), (context.mtime) FROM temp.pronto_context AS context WHERE 1",
+                  "name": "record"
+                }
+              ],
               "target": "deciding",
               "reduce": "observe_path"
             },
@@ -4660,6 +4852,12 @@
           "final": false,
           "on": {
             "entries": {
+              "actions": [
+                {
+                  "effect": "INSERT INTO \"doomed\"(\"seq\", \"path\", \"kind\", \"size\", \"mtime\") SELECT (context.seq), (context.path), (context.kind), (context.size), (context.mtime) FROM temp.pronto_context AS context WHERE 1",
+                  "name": "record"
+                }
+              ],
               "target": "deciding",
               "reduce": "observe_listing"
             },
@@ -4679,19 +4877,19 @@
           }
         },
         "removed": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "refuse",
               "guard": [
                 "conflicted"
-              ],
-              "reduce": "refuse"
+              ]
             },
             {
               "target": "deciding"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -4715,20 +4913,20 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "removing",
+              "reduce": "request_unlink",
               "guard": [
                 "to_remove"
-              ],
-              "reduce": "request_unlink"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "removing": {
@@ -4761,20 +4959,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -4839,20 +5037,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -4867,6 +5065,10 @@
               "reduce": "deliver"
             },
             "entries": {
+              "target": "running",
+              "reduce": "deliver"
+            },
+            "delta": {
               "target": "running",
               "reduce": "deliver"
             },
@@ -4905,27 +5107,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -4951,20 +5153,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -4986,20 +5188,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -5023,27 +5225,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -5069,20 +5271,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -5104,20 +5306,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -5141,27 +5343,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -5187,20 +5389,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -5222,20 +5424,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -5259,34 +5461,34 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "failed"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "rand_wait",
               "reduce": "request_rand"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -5312,20 +5514,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -5347,20 +5549,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "rand_wait",
+              "reduce": "request_rand",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_rand"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "rand_wait": {
@@ -5396,23 +5598,22 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "failed"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "waiting"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
-          "final": false,
           "after": {
             "wait": [
               {
@@ -5421,6 +5622,7 @@
               }
             ]
           },
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -5444,41 +5646,41 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "creating_temp",
+              "reduce": "request_temp",
               "guard": [
                 "to_spill"
-              ],
-              "reduce": "request_temp"
+              ]
             },
             {
               "target": "merging",
+              "reduce": "start_merge",
               "guard": [
                 "to_merge"
-              ],
-              "reduce": "start_merge"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -5504,27 +5706,27 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "creating_temp",
+              "reduce": "request_temp",
               "guard": [
                 "need_spill"
-              ],
-              "reduce": "request_temp"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -5546,27 +5748,27 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "creating_temp",
+              "reduce": "request_temp",
               "guard": [
                 "need_spill"
-              ],
-              "reduce": "request_temp"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "creating_temp": {
@@ -5596,50 +5798,50 @@
           }
         },
         "resume_after_spill": {
-          "final": false,
           "always": [
             {
               "target": "reading_file",
+              "reduce": "request_read",
               "guard": [
                 "reading_from_file"
-              ],
-              "reduce": "request_read"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "reading_from_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "deciding"
             }
           ],
+          "final": false,
           "on": {}
         },
         "merging": {
-          "final": false,
           "always": [
             {
               "target": "reading_spill",
+              "reduce": "request_spill_read",
               "guard": [
                 "spill_needs_refill"
-              ],
-              "reduce": "request_spill_read"
+              ]
             },
             {
               "target": "closing_spill",
+              "reduce": "request_spill_close",
               "guard": [
                 "spill_done"
-              ],
-              "reduce": "request_spill_close"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "reading_spill": {
@@ -5681,20 +5883,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -5739,27 +5941,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "reading_link",
+              "reduce": "request_readlink",
               "guard": [
                 "to_readlink"
-              ],
-              "reduce": "request_readlink"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -5805,27 +6007,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -5851,20 +6053,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -5886,20 +6088,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -5923,20 +6125,20 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "request",
               "guard": [
                 "to_req"
-              ],
-              "reduce": "request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -5973,27 +6175,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -6019,20 +6221,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -6054,20 +6256,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -6091,27 +6293,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -6137,20 +6339,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -6172,20 +6374,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -6209,20 +6411,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -6271,41 +6473,41 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "creating",
+              "reduce": "request_temp",
               "guard": [
                 "to_create"
-              ],
-              "reduce": "request_temp"
+              ]
             },
             {
               "target": "opening_append",
+              "reduce": "request_open_append",
               "guard": [
                 "to_open_append"
-              ],
-              "reduce": "request_open_append"
+              ]
             },
             {
               "target": "reading",
+              "reduce": "request_stdin",
               "guard": [
                 "to_read"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "committing",
+              "reduce": "request_commit",
               "guard": [
                 "to_commit"
-              ],
-              "reduce": "request_commit"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "creating": {
@@ -6344,20 +6546,20 @@
           }
         },
         "chunk_append": {
-          "final": false,
           "always": [
             {
               "target": "closing_append",
+              "reduce": "request_close_append",
               "guard": [
                 "append_eof"
-              ],
-              "reduce": "request_close_append"
+              ]
             },
             {
               "target": "writing_append",
               "reduce": "request_write_append"
             }
           ],
+          "final": false,
           "on": {}
         },
         "writing_append": {
@@ -6388,27 +6590,27 @@
           }
         },
         "writing": {
-          "final": false,
           "always": [
             {
               "target": "writing_handle",
+              "reduce": "write_next",
               "guard": [
                 "has_write"
-              ],
-              "reduce": "write_next"
+              ]
             },
             {
               "target": "deciding",
+              "reduce": "mark_commit",
               "guard": [
                 "stdin_eof"
-              ],
-              "reduce": "mark_commit"
+              ]
             },
             {
               "target": "reading",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "writing_handle": {
@@ -6449,20 +6651,20 @@
           }
         },
         "evaluating": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "needs_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -6499,20 +6701,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -6527,6 +6729,10 @@
               "reduce": "deliver"
             },
             "entries": {
+              "target": "running",
+              "reduce": "deliver"
+            },
+            "delta": {
               "target": "running",
               "reduce": "deliver"
             },
@@ -6568,25 +6774,23 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "failed"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "running",
               "reduce": "start"
             }
           ],
+          "final": false,
           "on": {}
         },
         "running": {
-          "final": false,
-          "initial": "running.stepping",
           "after": {
             "deadline": [
               {
@@ -6595,6 +6799,8 @@
               }
             ]
           },
+          "final": false,
+          "initial": "running.stepping",
           "on": {}
         },
         "finished": {
@@ -6602,20 +6808,20 @@
           "on": {}
         },
         "running.stepping": {
-          "final": false,
           "always": [
             {
               "target": "running.waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "running.waiting": {
@@ -6630,6 +6836,10 @@
               "reduce": "deliver"
             },
             "entries": {
+              "target": "running.stepping",
+              "reduce": "deliver"
+            },
+            "delta": {
               "target": "running.stepping",
               "reduce": "deliver"
             },
@@ -6664,34 +6874,34 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "creating",
+              "reduce": "request_temp",
               "guard": [
                 "to_create"
-              ],
-              "reduce": "request_temp"
+              ]
             },
             {
               "target": "setting_meta",
+              "reduce": "request_set_meta",
               "guard": [
                 "to_set_meta"
-              ],
-              "reduce": "request_set_meta"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -6759,20 +6969,20 @@
           }
         },
         "started": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "at_end"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "reading",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "reading": {
@@ -6785,20 +6995,20 @@
           }
         },
         "processed": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "at_end"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "reading",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -6842,27 +7052,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "stating",
+              "reduce": "request_stat",
               "guard": [
                 "to_stat"
-              ],
-              "reduce": "request_stat"
+              ]
             },
             {
               "target": "truncating",
+              "reduce": "request_trunc",
               "guard": [
                 "to_trunc"
-              ],
-              "reduce": "request_trunc"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "stating": {
@@ -6912,27 +7122,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -6958,20 +7168,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -6993,20 +7203,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -7030,27 +7240,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -7076,20 +7286,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -7111,20 +7321,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -7148,20 +7358,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -7206,20 +7416,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -7268,20 +7478,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -7333,23 +7543,22 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "failed"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "waiting"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
-          "final": false,
           "after": {
             "wait": [
               {
@@ -7358,6 +7567,7 @@
               }
             ]
           },
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -7384,44 +7594,44 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "finished",
+              "reduce": "finish",
               "guard": [
                 "failed"
-              ],
-              "reduce": "finish"
+              ]
             },
             {
               "target": "running",
               "reduce": "start"
             }
           ],
+          "final": false,
           "on": {}
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "sleeping",
+              "reduce": "schedule_next",
               "guard": [
                 "should_wait"
-              ],
-              "reduce": "schedule_next"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -7439,6 +7649,10 @@
               "target": "running",
               "reduce": "deliver"
             },
+            "delta": {
+              "target": "running",
+              "reduce": "deliver"
+            },
             "error": {
               "target": "running",
               "reduce": "deliver"
@@ -7450,7 +7664,6 @@
           }
         },
         "sleeping": {
-          "final": false,
           "after": {
             "interval": [
               {
@@ -7459,6 +7672,7 @@
               }
             ]
           },
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -7482,27 +7696,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -7528,20 +7742,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -7563,20 +7777,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -7590,35 +7804,13 @@
       "initial": "idle",
       "fuel": 10000,
       "states": {
-        "idle": {
-          "final": false,
-          "on": {
-            "start": {
-              "target": "running",
-              "reduce": "start"
-            }
-          }
-        },
-        "running": {
-          "final": false,
-          "always": [
-            {
-              "target": "waiting",
-              "guard": [
-                "needs_host"
-              ],
-              "reduce": "emit_request"
-            },
-            {
-              "target": "finished",
-              "reduce": "finish"
-            }
-          ],
-          "on": {}
-        },
         "waiting": {
           "final": false,
           "on": {
+            "delta": {
+              "target": "running",
+              "reduce": "deliver"
+            },
             "done": {
               "target": "running",
               "reduce": "deliver"
@@ -7641,6 +7833,32 @@
             }
           }
         },
+        "idle": {
+          "final": false,
+          "on": {
+            "start": {
+              "target": "running",
+              "reduce": "start"
+            }
+          }
+        },
+        "running": {
+          "always": [
+            {
+              "target": "waiting",
+              "reduce": "emit_request",
+              "guard": [
+                "needs_host"
+              ]
+            },
+            {
+              "target": "finished",
+              "reduce": "finish"
+            }
+          ],
+          "final": false,
+          "on": {}
+        },
         "finished": {
           "final": true,
           "on": {}
@@ -7662,27 +7880,27 @@
           }
         },
         "deciding": {
-          "final": false,
           "always": [
             {
               "target": "opening",
+              "reduce": "request_open",
               "guard": [
                 "to_open"
-              ],
-              "reduce": "request_open"
+              ]
             },
             {
               "target": "reading_stdin",
+              "reduce": "request_stdin",
               "guard": [
                 "to_stdin"
-              ],
-              "reduce": "request_stdin"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "opening": {
@@ -7708,20 +7926,20 @@
           }
         },
         "chunk_file": {
-          "final": false,
           "always": [
             {
               "target": "closing",
+              "reduce": "request_close",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "request_close"
+              ]
             },
             {
               "target": "reading_file",
               "reduce": "request_read"
             }
           ],
+          "final": false,
           "on": {}
         },
         "closing": {
@@ -7743,20 +7961,20 @@
           }
         },
         "chunk_stdin": {
-          "final": false,
           "always": [
             {
               "target": "deciding",
+              "reduce": "next_input",
               "guard": [
                 "at_eof"
-              ],
-              "reduce": "next_input"
+              ]
             },
             {
               "target": "reading_stdin",
               "reduce": "request_stdin"
             }
           ],
+          "final": false,
           "on": {}
         },
         "finished": {
@@ -7780,20 +7998,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -7867,20 +8085,20 @@
           }
         },
         "running": {
-          "final": false,
           "always": [
             {
               "target": "waiting",
+              "reduce": "emit_request",
               "guard": [
                 "needs_host"
-              ],
-              "reduce": "emit_request"
+              ]
             },
             {
               "target": "finished",
               "reduce": "finish"
             }
           ],
+          "final": false,
           "on": {}
         },
         "waiting": {
@@ -9556,12 +9774,12 @@
             {
               "target": "reporting",
               "guard": "unreported",
-              "actions": "report"
+              "actions": "refresh"
             },
             {
-              "target": "waiting",
+              "target": "refreshing",
               "guard": "watch_mode",
-              "actions": "print_changes"
+              "actions": "refresh"
             },
             {
               "target": "finished",
@@ -9570,8 +9788,19 @@
           ]
         },
         "reporting": {
-          "always": {
-            "target": "deciding"
+          "on": {
+            "delta": {
+              "target": "deciding",
+              "actions": "report"
+            }
+          }
+        },
+        "refreshing": {
+          "on": {
+            "delta": {
+              "target": "waiting",
+              "actions": "print_changes"
+            }
           }
         },
         "watching": {
@@ -9584,11 +9813,17 @@
           "on": {
             "entries": {
               "target": "deciding",
-              "actions": "observe_path"
+              "actions": [
+                "observe_path",
+                "write"
+              ]
             },
             "error": {
               "target": "deciding",
-              "actions": "lose_path"
+              "actions": [
+                "lose_path",
+                "write"
+              ]
             }
           }
         },
@@ -9596,11 +9831,17 @@
           "on": {
             "entries": {
               "target": "deciding",
-              "actions": "reconcile"
+              "actions": [
+                "reconcile",
+                "write"
+              ]
             },
             "error": {
               "target": "deciding",
-              "actions": "lose_listing"
+              "actions": [
+                "lose_listing",
+                "write"
+              ]
             }
           }
         },
@@ -9661,6 +9902,10 @@
         },
         "waiting": {
           "on": {
+            "delta": {
+              "target": "running",
+              "actions": "deliver"
+            },
             "done": {
               "target": "running",
               "actions": "deliver"
@@ -10478,7 +10723,10 @@
           "on": {
             "start": {
               "target": "deciding",
-              "actions": "read_args"
+              "actions": [
+                "read_args",
+                "order"
+              ]
             }
           }
         },
@@ -10502,7 +10750,7 @@
             {
               "target": "printing",
               "guard": "to_print",
-              "actions": "print_section"
+              "actions": "refresh"
             },
             {
               "target": "finished",
@@ -10511,15 +10759,21 @@
           ]
         },
         "printing": {
-          "always": {
-            "target": "deciding"
+          "on": {
+            "delta": {
+              "target": "deciding",
+              "actions": "print_listing"
+            }
           }
         },
         "stating": {
           "on": {
             "entries": {
               "target": "deciding",
-              "actions": "observe_stat"
+              "actions": [
+                "observe_stat",
+                "record"
+              ]
             },
             "error": {
               "target": "deciding",
@@ -10531,7 +10785,10 @@
           "on": {
             "entries": {
               "target": "deciding",
-              "actions": "observe_list"
+              "actions": [
+                "observe_list",
+                "record"
+              ]
             },
             "error": {
               "target": "deciding",
@@ -10543,7 +10800,10 @@
           "on": {
             "done": {
               "target": "deciding",
-              "actions": "record_link"
+              "actions": [
+                "record_link",
+                "link"
+              ]
             }
           }
         },
@@ -11769,15 +12029,21 @@
           ]
         },
         "planning": {
-          "always": {
-            "target": "deciding"
+          "on": {
+            "delta": {
+              "target": "deciding",
+              "actions": "take_plan"
+            }
           }
         },
         "stating": {
           "on": {
             "entries": {
               "target": "deciding",
-              "actions": "observe_path"
+              "actions": [
+                "observe_path",
+                "record"
+              ]
             },
             "error": {
               "target": "deciding",
@@ -11789,7 +12055,10 @@
           "on": {
             "entries": {
               "target": "deciding",
-              "actions": "observe_listing"
+              "actions": [
+                "observe_listing",
+                "record"
+              ]
             },
             "error": {
               "target": "deciding",
@@ -11963,6 +12232,10 @@
               "actions": "deliver"
             },
             "entries": {
+              "target": "running",
+              "actions": "deliver"
+            },
+            "delta": {
               "target": "running",
               "actions": "deliver"
             },
@@ -13334,6 +13607,10 @@
               "target": "running",
               "actions": "deliver"
             },
+            "delta": {
+              "target": "running",
+              "actions": "deliver"
+            },
             "error": {
               "target": "running",
               "actions": "deliver"
@@ -13411,6 +13688,10 @@
                   "actions": "deliver"
                 },
                 "entries": {
+                  "target": "stepping",
+                  "actions": "deliver"
+                },
+                "delta": {
                   "target": "stepping",
                   "actions": "deliver"
                 },
@@ -14088,6 +14369,10 @@
               "target": "running",
               "actions": "deliver"
             },
+            "delta": {
+              "target": "running",
+              "actions": "deliver"
+            },
             "error": {
               "target": "running",
               "actions": "deliver"
@@ -14235,6 +14520,10 @@
         },
         "waiting": {
           "on": {
+            "delta": {
+              "target": "running",
+              "actions": "deliver"
+            },
             "done": {
               "target": "running",
               "actions": "deliver"

@@ -6,7 +6,7 @@ use crate::sleep::parse_duration_ms;
 use pronto_cli::chart::{Event, Rules};
 use pronto_cli::machine::GuestStep;
 use pronto_cli::proto::{
-    args, concat, event_op, Out, ARM_TIMER, CANCEL_TIMERS, EXIT, STDERR, STDOUT,
+    args, concat, event_op, Out, ARM_TIMER, CANCEL_TIMERS, EXIT, STDERR, STDOUT, CONTEXT, EFFECT,
 };
 
 const NAMES: &[&str] = &[
@@ -200,7 +200,7 @@ impl TimeoutRules {
             }
             let payload = &produced[p + 5..p + 5 + n];
             match row_op {
-                STDOUT | STDERR | ARM_TIMER | CANCEL_TIMERS => Out(&mut self.buffered_out).emit(row_op, payload),
+                STDOUT | STDERR | ARM_TIMER | CANCEL_TIMERS | CONTEXT | EFFECT => Out(&mut self.buffered_out).emit(row_op, payload),
                 EXIT => self.exit_code = Some(*payload.first().unwrap_or(&0)),
                 req => self.pending = Some((req, payload.to_vec())),
             }

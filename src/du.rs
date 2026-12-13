@@ -1,4 +1,8 @@
-//! du's rules: the observed tree and the totals kept over it, the view.
+//! du's rules: what each step observed of the tree, as `context` records
+//! the machine's declared `write` turns into Entry rows, which the state alone
+//! holds; the totals are the `totals` duckstream's sink, which the host keeps
+//! from those rows. The rules keep the directories they know, which is what
+//! decides what to list and watch.
 //! Defaults to apparent bytes (`-b`) for prontobox determinism and supports
 //! standard BusyBox flags (`-s`, `-a`, `-c`, `-h`, `-k`, `-m`, `-d`, `-L`, `-x`, `-l`, `-0`, `--watch`).
 use crate::common::{format_human_size, parse_usize};
@@ -10,7 +14,7 @@ use alloc::{
 };
 use pronto_cli::chart::{Event, Rules};
 use pronto_cli::proto::{
-    self, concat, decimal, Out, DIR, LIST, NEXT, STAT, STAT_FOLLOW, STDERR, STDOUT, WATCH,
+    self, concat, decimal, Delta, Out, Value, CONTEXT, DIR, LIST, NEXT, STAT, STAT_FOLLOW, STDERR, STDOUT, WATCH,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,10 +49,10 @@ pub struct Du {
     to_stat: VecDeque<String>,
     to_list: VecDeque<String>,
     current: String,
-    seen: BTreeMap<String, (u8, u64)>,
-    totals: BTreeMap<String, u64>,
+    dirs: BTreeSet<String>,
+    /// The paths whose total stdout shows, so a row that stops being shown —
+    /// a directory replaced by a file — is retracted with `-`.
     printed: BTreeMap<String, u64>,
-    dirty: BTreeSet<String>,
     rows: Vec<u8>,
 }
 
@@ -74,10 +78,6 @@ impl Du {
             .map(|r| r.as_str())
     }
 
-    fn root_len(&self, path: &str) -> Option<usize> {
-        self.root_for(path).map(|r| r.len())
-    }
-
     fn rel_depth(&self, path: &str) -> usize {
         let Some(root) = self.root_for(path) else { return 0 };
         if path == root {
@@ -94,50 +94,47 @@ impl Du {
         }
     }
 
-    fn spread(&mut self, path: &str, delta: i64) {
-        let Some(root) = self.root_len(path) else { return };
-        let mut at = path.len();
-        loop {
-            let p = &path[..at];
-            if let Some(t) = self.totals.get_mut(p) {
-                *t = (*t as i64 + delta) as u64;
-            }
-            self.dirty.insert(String::from(p));
-            if at <= root { break }
-            match p.rfind('/') {
-                Some(i) if i >= root => at = i,
-                _ => break,
-            }
+    fn is_root(&self, path: &str) -> bool { self.roots.iter().any(|r| r == path) }
+
+    /// The directory a path was listed in, or none at a root.
+    fn parent_of(&self, path: &str) -> Value {
+        if self.is_root(path) { return Value::Null }
+        match path.rfind('/') {
+            Some(i) => Value::Text(String::from(&path[..i])),
+            None => Value::Null,
         }
     }
 
-    fn add(&mut self, path: String, kind: u8, size: u64) {
-        if kind == DIR {
-            self.totals.insert(path.clone(), 0);
-            if self.watch { self.to_watch.push_back(path.clone()); }
-            self.to_list.push_back(path.clone());
-        }
-        self.spread(&path, size as i64);
-        self.seen.insert(path, (kind, size));
+    /// A record for `write`: an entry as observed; `gone`, a path whose
+    /// subtree left; `listed`, a directory whose children are this step's.
+    fn record(&mut self, path: &str, parent: Value, kind: u8, size: u64, gone: bool, listed: bool) {
+        let row = proto::record(&[
+            ("path", Value::Text(String::from(path))),
+            ("parent", parent),
+            ("kind", Value::Int(kind.into())),
+            ("size", Value::Int(size as i64)),
+            ("gone", Value::Int(gone.into())),
+            ("listed", Value::Int(listed.into())),
+        ]);
+        self.out().emit(CONTEXT, &row);
+    }
+
+    /// Forgets the known directories at and below `path`.
+    fn forget(&mut self, path: &str) {
+        let below = concat(&[path, "/"]);
+        let gone: Vec<String> = self
+            .dirs
+            .range(String::from(path)..)
+            .take_while(|p| p.starts_with(path))
+            .filter(|p| p.as_str() == path || p.starts_with(&below))
+            .cloned()
+            .collect();
+        for p in gone { self.dirs.remove(&p); }
     }
 
     fn remove(&mut self, path: &str) {
-        let Some(&(kind, size)) = self.seen.get(path) else { return };
-        let total = if kind == DIR { self.totals[path] } else { size };
-        self.spread(path, -(total as i64));
-        let below = concat(&[path, "/"]);
-        let gone: Vec<String> = self
-            .seen
-            .range(String::from(path)..)
-            .take_while(|(p, _)| p.starts_with(path))
-            .filter(|(p, _)| p.as_str() == path || p.starts_with(&below))
-            .map(|(p, _)| p.clone())
-            .collect();
-        for p in gone {
-            self.seen.remove(&p);
-            self.totals.remove(&p);
-            self.dirty.insert(p);
-        }
+        self.forget(path);
+        self.record(path, Value::Null, 0, 0, true, false);
     }
 
     fn observe_entry(&mut self, path: String, e: &proto::Entry, is_root: bool) {
@@ -158,37 +155,22 @@ impl Du {
                 size = 0;
             }
         }
-        match self.seen.get(&path).copied() {
-            None => self.add(path, e.kind, size),
-            Some((k, _)) if k != e.kind => {
-                self.remove(&path);
-                self.add(path, e.kind, size);
+        if e.kind == DIR {
+            if self.dirs.insert(path.clone()) {
+                if self.watch { self.to_watch.push_back(path.clone()); }
+                self.to_list.push_back(path.clone());
             }
-            Some((_, old)) => {
-                self.spread(&path, size as i64 - old as i64);
-                self.seen.insert(path, (e.kind, size));
-            }
+        } else if self.dirs.contains(&path) {
+            self.forget(&path);
         }
+        let parent = self.parent_of(&path);
+        self.record(&path, parent, e.kind, size, false, false);
     }
 
-    fn children(&self, dir: &str) -> Vec<String> {
-        let below = concat(&[dir, "/"]);
-        self.seen
-            .range(below.clone()..)
-            .take_while(|(p, _)| p.starts_with(&below))
-            .filter(|(p, _)| !p[below.len()..].contains('/'))
-            .map(|(p, _)| p.clone())
-            .collect()
-    }
-
-    fn view(&self, path: &str) -> Option<u64> {
-        self.totals.get(path).copied().or_else(|| {
-            if self.roots.iter().any(|r| r == path) || self.all_files {
-                self.seen.get(path).map(|s| s.1)
-            } else {
-                None
-            }
-        })
+    /// Whether a row of the totals is du's to print: a directory or a root,
+    /// any entry under -a, within the depth asked.
+    fn shown(&self, path: &str, kind: u8) -> bool {
+        (kind == DIR || self.is_root(path) || self.all_files) && self.within_depth(path)
     }
 
     fn format_size(&self, bytes: u64) -> String {
@@ -360,44 +342,32 @@ impl Rules for Du {
                 self.out().text(LIST, &p);
             }
             "report" => {
-                let paths: Vec<String> = self
-                    .seen
-                    .keys()
-                    .filter(|p| {
-                        let is_dir = self.totals.contains_key(*p);
-                        let is_root = self.roots.iter().any(|r| r == *p);
-                        (is_dir || is_root || self.all_files) && self.within_depth(p)
-                    })
-                    .cloned()
-                    .collect();
-                for p in paths {
-                    let size = self.view(&p);
-                    self.row(&p, size);
-                    if let Some(n) = size {
-                        self.printed.insert(p, n);
+                let mut totals = BTreeMap::new();
+                for Delta { row, .. } in proto::deltas(e).into_iter().filter(|d| !d.gone) {
+                    let (Some(path), Some(kind), Some(total)) = (row[0].text(), row[1].int(), row[2].int()) else { continue };
+                    if self.shown(path, kind as u8) {
+                        self.row(path, Some(total as u64));
+                        self.printed.insert(String::from(path), total as u64);
                     }
+                    totals.insert(String::from(path), total as u64);
                 }
                 if self.grand_total {
-                    let sum: u64 = self.roots.iter().filter_map(|r| self.view(r)).sum();
+                    // Each operand counts, as many times as it is named.
+                    let sum = self.roots.iter().filter_map(|r| totals.get(r)).sum();
                     self.row("total", Some(sum));
                 }
-                self.dirty.clear();
                 self.reported = true;
             }
             "print_changes" => {
-                let dirty: Vec<String> = core::mem::take(&mut self.dirty).into_iter().collect();
-                for p in dirty {
-                    if !self.within_depth(&p) {
-                        continue;
-                    }
-                    let now = self.view(&p);
-                    if now == self.printed.get(&p).copied() {
-                        continue;
-                    }
-                    self.row(&p, now);
-                    match now {
-                        Some(n) => { self.printed.insert(p, n); }
-                        None => { self.printed.remove(&p); }
+                for Delta { gone, row } in proto::deltas(e) {
+                    let (Some(path), Some(kind), Some(total)) = (row[0].text(), row[1].int(), row[2].int()) else { continue };
+                    if !gone && self.shown(path, kind as u8) {
+                        // A row can move without its total, as when only its kind did.
+                        if self.printed.insert(String::from(path), total as u64) != Some(total as u64) {
+                            self.row(path, Some(total as u64));
+                        }
+                    } else if self.printed.remove(path).is_some() {
+                        self.row(path, None);
                     }
                 }
                 self.out().emit(NEXT, &[]);
@@ -409,7 +379,7 @@ impl Rules for Du {
             "observe_path" => {
                 let entry = &proto::entries(e)[0];
                 let path = self.current.clone();
-                let known = self.seen.contains_key(&path);
+                let known = self.dirs.contains(&path);
                 let is_root = self.roots.iter().any(|r| r == &path);
                 self.observe_entry(path.clone(), entry, is_root);
                 if known && entry.kind == DIR {
@@ -425,14 +395,22 @@ impl Rules for Du {
             }
             "reconcile" => {
                 let dir = self.current.clone();
-                if !self.seen.contains_key(&dir) {
+                if !self.dirs.contains(&dir) {
                     return;
                 }
                 let listed = proto::entries(e);
+                // The directories it no longer holds; `write` drops their rows.
                 let names: BTreeSet<String> = listed.iter().map(|x| concat(&[&dir, "/", &x.name])).collect();
-                for gone in self.children(&dir).into_iter().filter(|p| !names.contains(p)) {
-                    self.remove(&gone);
-                }
+                let below = concat(&[&dir, "/"]);
+                let gone: Vec<String> = self
+                    .dirs
+                    .range(below.clone()..)
+                    .take_while(|p| p.starts_with(&below))
+                    .filter(|p| !p[below.len()..].contains('/') && !names.contains(*p))
+                    .cloned()
+                    .collect();
+                for p in gone { self.forget(&p); }
+                self.record(&dir, Value::Null, DIR, 0, false, true);
                 for x in listed {
                     self.observe_entry(concat(&[&dir, "/", &x.name]), &x, false);
                 }
@@ -447,7 +425,7 @@ impl Rules for Du {
             "queue_changes" => {
                 for p in e.split(|&b| b == 0).filter(|p| !p.is_empty()) {
                     let p = String::from_utf8_lossy(p).into_owned();
-                    if self.seen.contains_key(&p) && !self.to_stat.contains(&p) {
+                    if !self.to_stat.contains(&p) {
                         self.to_stat.push_back(p);
                     }
                 }

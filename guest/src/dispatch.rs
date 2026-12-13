@@ -297,6 +297,11 @@ pub async fn drive_utility(
                 CANCEL_TIMERS => {
                     ctx.bridge().push_out(CANCEL_TIMERS, &[1]);
                 }
+                // The utility's state rows answer nothing: the host takes them
+                // in order, before the request its step ends on.
+                proto::CONTEXT | proto::EFFECT => {
+                    ctx.bridge().push_out(r_op, payload);
+                }
                 proto::EXIT => {
                     exit_code = Some(*payload.first().unwrap_or(&0));
                 }

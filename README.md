@@ -6,7 +6,7 @@ a CUE `#Machine` (`program.cue` and `*.cue`), native guards and reductions are
 `#![no_std]` / `#![forbid(unsafe_code)]` Rust rules (`src/`), and `std` crates
 (`yash-rs`, `regex`, `similar`, `flate2`, `crabz2`, `lzma-rs`) run inside a
 single import-free `wasm32-unknown-unknown` guest (`guest/`, written to
-`dist/wasm/prontobox.wasm`, ~3.1 MiB, and compiled into native ~8.2 MiB binaries
+`dist/wasm/prontobox.wasm`, ~3.1 MiB, and compiled into native ~9.8 MiB binaries
 via `wasm2c`).
 
 ## Applets (94 + `[`)

@@ -1,9 +1,11 @@
-//! rm's rules: what it observed, the plan, and what removing it answered.
+//! rm's rules: what they observe, as `context` records the machine's declared
+//! `record` keeps; the plan, as the `plan` duckstream hands it back; and what
+//! removing it answered.
 use crate::common::err_msg;
 use crate::help;
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 use pronto_cli::chart::{Event, Rules};
-use pronto_cli::proto::{self, concat, Out, DIR, LIST, STAT, STDERR, STDOUT, UNLINK};
+use pronto_cli::proto::{self, concat, Delta, Out, Value, CONTEXT, DIR, LIST, STAT, STDERR, STDOUT, UNLINK};
 
 struct Removal {
     kind: u8,
@@ -24,6 +26,7 @@ pub struct Rm {
     conflict: Option<String>,
     to_stat: VecDeque<String>,
     to_list: VecDeque<String>,
+    observed: i64,
     plan: Vec<Removal>,
     removed: usize,
     current: String,
@@ -32,7 +35,7 @@ pub struct Rm {
 
 const NAMES: &[&str] = &[
     "to_stat", "to_list", "unplanned", "dry_run", "to_remove", "conflicted",
-    "read_args", "request_stat", "request_list", "plan", "print_plan", "request_unlink", "finish",
+    "read_args", "request_stat", "request_list", "take_plan", "print_plan", "request_unlink", "finish",
     "observe_path", "observe_listing", "fail_path", "record_removal", "refuse",
 ];
 
@@ -63,12 +66,15 @@ impl Rm {
         if dir && self.recursive {
             self.to_list.push_back(path.clone());
         }
-        self.plan.push(Removal {
-            kind: e.kind,
-            size: if dir { 0 } else { e.size },
-            mtime: if dir { 0 } else { e.mtime },
-            path,
-        });
+        let row = proto::record(&[
+            ("seq", Value::Int(self.observed)),
+            ("path", Value::Text(path)),
+            ("kind", Value::Int(e.kind.into())),
+            ("size", Value::Int(if dir { 0 } else { e.size as i64 })),
+            ("mtime", Value::Int(if dir { 0 } else { e.mtime as i64 })),
+        ]);
+        self.observed += 1;
+        self.out().emit(CONTEXT, &row);
     }
 }
 
@@ -157,9 +163,11 @@ impl Rules for Rm {
                 let p = self.current.clone();
                 self.out().text(LIST, &p);
             }
-            "plan" => {
-                // Deepest first: a directory is removed after what it holds.
-                self.plan.sort_by(|a, b| b.path.len().cmp(&a.path.len()));
+            "take_plan" => {
+                for Delta { row, .. } in proto::deltas(event.data).into_iter().filter(|d| !d.gone) {
+                    let (Some(path), Some(kind), Some(size), Some(mtime)) = (row[1].text(), row[2].int(), row[3].int(), row[4].int()) else { continue };
+                    self.plan.push(Removal { kind: kind as u8, size: size as u64, mtime: mtime as u64, path: String::from(path) });
+                }
                 self.planned = true;
             }
             "print_plan" => {

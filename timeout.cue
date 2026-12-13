@@ -25,6 +25,7 @@ timeout: pronto.#Machine & {
 						done:    {target: "stepping", actions: "deliver"}
 						data:    {target: "stepping", actions: "deliver"}
 						entries: {target: "stepping", actions: "deliver"}
+						delta:   {target: "stepping", actions: "deliver"}
 						error:   {target: "stepping", actions: "deliver"}
 						stdin:   {target: "stepping", actions: "deliver"}
 						tick:    {target: "stepping", actions: "deliver"}
@@ -35,7 +36,7 @@ timeout: pronto.#Machine & {
 		}
 	}
 	setup: _setup & {
-		types: events: {start: _, done: _, data: _, entries: _, error: _, stdin: _, tick: _}
+		types: events: {start: _, done: _, data: _, entries: _, error: _, stdin: _, tick: _, delta: _}
 		delays: deadline: "deadline_ms"
 		guards: {failed: _, needs_host: _}
 		actions: {parse: _, start: _, emit_request: _, finish: _, deliver: _, on_timeout: _}

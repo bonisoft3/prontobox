@@ -91,6 +91,7 @@ _wasmGuestTimed: pronto.#Machine & {
 				done:    {target: "running", actions: "deliver"}
 				data:    {target: "running", actions: "deliver"}
 				entries: {target: "running", actions: "deliver"}
+				delta:   {target: "running", actions: "deliver"}
 				error:   {target: "running", actions: "deliver"}
 				stdin:   {target: "running", actions: "deliver"}
 				tick:    {target: "running", actions: "deliver"}
@@ -99,7 +100,7 @@ _wasmGuestTimed: pronto.#Machine & {
 		}
 	}
 	setup: _setup & {
-		types: events: {start: _, done: _, data: _, entries: _, error: _, stdin: _, tick: _}
+		types: events: {start: _, done: _, data: _, entries: _, error: _, stdin: _, tick: _, delta: _}
 		guards: needs_host: _
 		actions: {start: _, emit_request: _, finish: _, deliver: _}
 	}
@@ -265,6 +266,13 @@ _wasmGuest: pronto.#Machine & {
 	}
 }
 
+// A guest that runs utilities inside it, as env and xargs do: a utility's
+// stream refresh is answered to the guest, which hands it on.
+_wasmLauncher: _wasmGuest & {
+	config: states: waiting: on: delta: {target: "running", actions: "deliver"}
+	setup: types: events: delta: _
+}
+
 // Shared machine shape for streaming filters over zero or more files or stdin.
 _streamFilter: pronto.#Machine & {
 	config: {
@@ -330,7 +338,7 @@ code: pronto.#CliApp & {
 		dos2unix: machine: _wasmFilter & {config: id: "dos2unix"}
 		du: {machine: DU, watches: true}
 		echo: machine: _noIo & {config: id: "echo"}
-		env: machine: _wasmGuest & {config: id: "env"}
+		env: machine: _wasmLauncher & {config: id: "env"}
 		expand: machine: _streamFilter & {config: id: "expand"}
 		expr: machine: _noIo & {config: id: "expr"}
 		false: machine: _noIo & {config: id: "false"}
@@ -394,7 +402,7 @@ code: pronto.#CliApp & {
 		usleep: machine: _timedWait & {config: id: "usleep"}
 		watch: machine: WATCH
 		wc: machine: _streamFilter & {config: id: "wc"}
-		xargs: machine: _wasmGuest & {config: id: "xargs"}
+		xargs: machine: _wasmLauncher & {config: id: "xargs"}
 		xxd: machine: _streamFilter & {config: id: "xxd"}
 		xz: machine: _wasmGuest & {config: id: "xz"}
 		yes: machine: YES

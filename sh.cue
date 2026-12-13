@@ -17,6 +17,7 @@ sh: pronto.#Machine & {
 				done:    {target: "running", actions: "deliver"}
 				data:    {target: "running", actions: "deliver"}
 				entries: {target: "running", actions: "deliver"}
+				delta:   {target: "running", actions: "deliver"}
 				error:   {target: "running", actions: "deliver"}
 				stdin:   {target: "running", actions: "deliver"}
 				tick:    {target: "running", actions: "deliver"}
@@ -25,7 +26,7 @@ sh: pronto.#Machine & {
 		}
 	}
 	setup: _setup & {
-		types: events: {start: _, done: _, data: _, entries: _, error: _, stdin: _, tick: _}
+		types: events: {start: _, done: _, data: _, entries: _, error: _, stdin: _, tick: _, delta: _}
 		guards: needs_host: _
 		actions: {start: _, emit_request: _, finish: _, deliver: _}
 	}

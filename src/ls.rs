@@ -1,4 +1,7 @@
-//! ls [OPTION]... [PATH...]: list directory contents and file metadata.
+//! ls [OPTION]... [PATH...]: list directory contents and file metadata. The
+//! rules record each entry as `context`, formatted where only they can format
+//! it; the order and the column widths are the `listing` duckstream's, which
+//! they print from.
 use crate::common::{
     err_msg, format_human_size, format_mode, format_utc_timestamp, join_path, pad_left_space,
     trim_trailing_slashes,
@@ -7,7 +10,7 @@ use crate::help;
 use alloc::{collections::VecDeque, string::String, vec::Vec};
 use pronto_cli::chart::{Event, Rules};
 use pronto_cli::proto::{
-    self, concat, decimal, Out, DIR, LIST, MKFIFO, READLINK, STAT, STAT_FOLLOW, STDERR, STDOUT,
+    self, concat, decimal, Delta, Out, Value, CONTEXT, DIR, LIST, MKFIFO, READLINK, STAT, STAT_FOLLOW, STDERR, STDOUT,
     SYMLINK_KIND,
 };
 
@@ -46,17 +49,46 @@ impl Default for TimeField {
     fn default() -> Self { Self::Mtime }
 }
 
-#[derive(Clone)]
-struct LsEntry {
+/// A `Line` of the `listing` sink: an entry, or at rank 0 its section's header.
+struct Line {
+    section: i64,
+    rank: i64,
     name: String,
-    full_path: String,
-    entry: proto::Entry,
-    link_target: Option<String>,
+    kind: u8,
+    mode: u32,
+    nlink: u64,
+    uid: u64,
+    gid: u64,
+    size_text: String,
+    time: u64,
+    ino: u64,
+    link: Option<String>,
+    ino_w: usize,
+    nlink_w: usize,
+    size_w: usize,
 }
 
-struct Section {
-    header: Option<String>,
-    items: Vec<LsEntry>,
+impl Line {
+    fn of(row: &[Value]) -> Option<Self> {
+        let int = |i: usize| row[i].int().unwrap_or(0);
+        Some(Line {
+            section: row[0].int()?,
+            rank: row[1].int()?,
+            name: String::from(row[2].text()?),
+            kind: int(3) as u8,
+            mode: int(4) as u32,
+            nlink: int(5) as u64,
+            uid: int(6) as u64,
+            gid: int(7) as u64,
+            size_text: String::from(row[8].text().unwrap_or("")),
+            time: int(9) as u64,
+            ino: int(10) as u64,
+            link: row[11].text().map(String::from),
+            ino_w: int(12) as usize,
+            nlink_w: int(13) as usize,
+            size_w: int(14) as usize,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -81,13 +113,14 @@ pub struct Ls {
     multi: bool,
     stat_queue: VecDeque<String>,
     list_queue: VecDeque<(String, proto::Entry)>,
-    readlink_queue: VecDeque<(usize, usize, String)>,
-    file_items: Vec<LsEntry>,
-    sections: Vec<Section>,
-    printed_any: bool,
+    readlink_queue: VecDeque<(i64, String)>,
+    // The next entry's place in listing order, and the last section opened.
+    seq: i64,
+    section: i64,
+    has_files: bool,
     current: String,
     current_dir: Option<(String, proto::Entry)>,
-    current_link: Option<(usize, usize)>,
+    current_link: i64,
     ready_to_print: bool,
     failed: bool,
     rows: Vec<u8>,
@@ -95,16 +128,9 @@ pub struct Ls {
 
 const NAMES: &[&str] = &[
     "to_stat", "to_list", "to_readlink", "to_print",
-    "read_args", "request_stat", "request_list", "request_readlink", "print_section", "finish",
+    "read_args", "request_stat", "request_list", "request_readlink", "print_listing", "finish",
     "observe_stat", "fail_stat", "observe_list", "fail_list", "record_link",
 ];
-
-fn ext_key(name: &str) -> &str {
-    match name.rfind('.') {
-        Some(i) if i > 0 => &name[i + 1..],
-        _ => "",
-    }
-}
 
 impl Ls {
     fn out(&mut self) -> Out<'_> { Out(&mut self.rows) }
@@ -121,95 +147,116 @@ impl Ls {
         }
     }
 
-    fn sort_items(&self, items: &mut [LsEntry]) {
-        if self.sort_by == SortBy::Unsorted {
-            if self.reverse { items.reverse(); }
-            return;
+    /// One entry of `section` as `record` keeps it, its symlink's target
+    /// asked for when -l shows it.
+    fn record(&mut self, section: i64, name: &str, full_path: &str, e: &proto::Entry) -> Vec<u8> {
+        if self.long && e.kind == SYMLINK_KIND {
+            self.readlink_queue.push_back((self.seq, String::from(full_path)));
         }
-        items.sort_by(|a, b| {
-            let ord = match self.sort_by {
-                SortBy::Size => b.entry.size.cmp(&a.entry.size).then_with(|| a.name.cmp(&b.name)),
-                SortBy::Time => self.time_val(&b.entry).cmp(&self.time_val(&a.entry)).then_with(|| a.name.cmp(&b.name)),
-                SortBy::Ext => ext_key(&a.name).cmp(ext_key(&b.name)).then_with(|| a.name.cmp(&b.name)),
-                SortBy::Name | SortBy::Unsorted => a.name.cmp(&b.name),
-            };
-            if self.reverse { ord.reverse() } else { ord }
-        });
+        let size_text = if self.human { format_human_size(e.size, false) } else { decimal(e.size) };
+        let row = proto::record(&[
+            ("seq", Value::Int(self.seq)),
+            ("section", Value::Int(section)),
+            ("name", Value::Text(String::from(name))),
+            ("header", Value::Null),
+            ("kind", Value::Int(e.kind.into())),
+            ("mode", Value::Int(e.mode.into())),
+            ("nlink", Value::Int(e.nlink as i64)),
+            ("uid", Value::Int(e.uid.into())),
+            ("gid", Value::Int(e.gid.into())),
+            ("ino", Value::Int(e.ino as i64)),
+            ("size", Value::Int(e.size as i64)),
+            ("size_text", Value::Text(size_text)),
+            ("time", Value::Int(self.time_val(e) as i64)),
+        ]);
+        self.seq += 1;
+        row
     }
 
-    fn indicator(&self, e: &proto::Entry) -> &'static str {
+    /// A section's header, as a record naming no entry.
+    fn heading(section: i64, header: &str) -> Vec<u8> {
+        proto::record(&[
+            ("seq", Value::Null),
+            ("section", Value::Int(section)),
+            ("name", Value::Null),
+            ("header", Value::Text(String::from(header))),
+            ("kind", Value::Null),
+            ("mode", Value::Null),
+            ("nlink", Value::Null),
+            ("uid", Value::Null),
+            ("gid", Value::Null),
+            ("ino", Value::Null),
+            ("size", Value::Null),
+            ("size_text", Value::Null),
+            ("time", Value::Null),
+        ])
+    }
+
+    fn indicator(&self, l: &Line) -> &'static str {
         if self.classify {
-            if e.kind == DIR {
+            if l.kind == DIR {
                 "/"
-            } else if e.kind == SYMLINK_KIND {
+            } else if l.kind == SYMLINK_KIND {
                 "@"
-            } else if (e.mode & 0o111) != 0 {
+            } else if (l.mode & 0o111) != 0 {
                 "*"
-            } else if e.kind == MKFIFO {
+            } else if l.kind == MKFIFO {
                 "|"
             } else {
                 ""
             }
-        } else if self.slash_dirs && e.kind == DIR {
+        } else if self.slash_dirs && l.kind == DIR {
             "/"
         } else {
             ""
         }
     }
 
-    fn display_name(&self, item: &LsEntry, include_indicator: bool) -> String {
+    fn display_name(&self, l: &Line, include_indicator: bool) -> String {
         let mut s = if self.quote_names {
-            let mut q = String::with_capacity(item.name.len() + 2);
+            let mut q = String::with_capacity(l.name.len() + 2);
             q.push('"');
-            for c in item.name.chars() {
+            for c in l.name.chars() {
                 if c == '"' || c == '\\' { q.push('\\'); }
                 q.push(c);
             }
             q.push('"');
             q
         } else {
-            item.name.clone()
+            l.name.clone()
         };
         if include_indicator {
-            s.push_str(self.indicator(&item.entry));
+            s.push_str(self.indicator(l));
         }
         s
     }
 
-    fn format_size(&self, size: u64) -> String {
-        if self.human {
-            format_human_size(size, false)
-        } else {
-            decimal(size)
-        }
-    }
-
-    fn format_long_line(&self, item: &LsEntry, ino_w: usize, nlink_w: usize, size_w: usize) -> String {
+    fn format_long_line(&self, l: &Line) -> String {
         let mut prefix = String::new();
         if self.inode {
-            prefix.push_str(&pad_left_space(&decimal(item.entry.ino), ino_w));
+            prefix.push_str(&pad_left_space(&decimal(l.ino), l.ino_w));
             prefix.push(' ');
         }
-        let mode = format_mode(item.entry.kind, item.entry.mode);
-        let nlink = pad_left_space(&decimal(item.entry.nlink), nlink_w);
-        let size = pad_left_space(&self.format_size(item.entry.size), size_w);
-        let ts = format_utc_timestamp(self.time_val(&item.entry));
+        let mode = format_mode(l.kind, l.mode);
+        let nlink = pad_left_space(&decimal(l.nlink), l.nlink_w);
+        let size = pad_left_space(&l.size_text, l.size_w);
+        let ts = format_utc_timestamp(l.time);
         let mut line = concat(&[&prefix, &mode, " ", &nlink]);
         if !self.hide_owner {
             let _ = self.numeric_ids;
             line.push(' ');
-            line.push_str(&decimal(item.entry.uid as u64));
+            line.push_str(&decimal(l.uid));
         }
         if !self.hide_group {
             line.push(' ');
-            line.push_str(&decimal(item.entry.gid as u64));
+            line.push_str(&decimal(l.gid));
         }
         line.push(' ');
         line.push_str(&size);
         line.push(' ');
         line.push_str(&ts);
         if self.full_time {
-            let ns = self.time_val(&item.entry) % 1_000_000_000;
+            let ns = l.time % 1_000_000_000;
             line.push('.');
             let ns_s = decimal(ns);
             for _ in ns_s.len()..9 { line.push('0'); }
@@ -217,54 +264,15 @@ impl Ls {
             line.push_str(" +0000");
         }
         line.push(' ');
-        if let Some(t) = &item.link_target {
-            line.push_str(&self.display_name(item, false));
+        if let Some(t) = &l.link {
+            line.push_str(&self.display_name(l, false));
             line.push_str(" -> ");
             line.push_str(t);
         } else {
-            line.push_str(&self.display_name(item, true));
+            line.push_str(&self.display_name(l, true));
         }
         line.push('\n');
         line
-    }
-
-    fn emit_items(&mut self, header: Option<&str>, items: &mut [LsEntry]) {
-        self.sort_items(items);
-        let mut out = String::new();
-        if self.printed_any { out.push('\n'); }
-        if let Some(h) = header {
-            out.push_str(h);
-            out.push_str(":\n");
-        }
-        if self.long {
-            let ino_w = if self.inode { items.iter().map(|i| decimal(i.entry.ino).len()).max().unwrap_or(1) } else { 0 };
-            let nlink_w = items.iter().map(|i| decimal(i.entry.nlink).len()).max().unwrap_or(1);
-            let size_w = items.iter().map(|i| self.format_size(i.entry.size).len()).max().unwrap_or(1);
-            for item in items.iter() {
-                out.push_str(&self.format_long_line(item, ino_w, nlink_w, size_w));
-            }
-        } else {
-            let ino_w = if self.inode { items.iter().map(|i| decimal(i.entry.ino).len()).max().unwrap_or(1) } else { 0 };
-            for item in items.iter() {
-                if self.inode {
-                    out.push_str(&pad_left_space(&decimal(item.entry.ino), ino_w));
-                    out.push(' ');
-                }
-                out.push_str(&self.display_name(item, true));
-                out.push('\n');
-            }
-        }
-        self.printed_any = true;
-        if !out.is_empty() { self.out().text(STDOUT, &out); }
-    }
-
-    fn queue_readlinks_for(&mut self, sec_idx: usize, items: &[LsEntry]) {
-        if !self.long { return }
-        for (idx, item) in items.iter().enumerate() {
-            if item.entry.kind == SYMLINK_KIND {
-                self.readlink_queue.push_back((sec_idx, idx, item.full_path.clone()));
-            }
-        }
     }
 }
 
@@ -277,7 +285,7 @@ impl Rules for Ls {
             "to_stat" => !self.stat_queue.is_empty(),
             "to_list" => !self.list_queue.is_empty(),
             "to_readlink" => !self.readlink_queue.is_empty(),
-            "to_print" => !self.ready_to_print && (!self.file_items.is_empty() || !self.sections.is_empty()),
+            "to_print" => !self.ready_to_print && (self.has_files || self.section > 0),
             _ => unreachable!(),
         }
     }
@@ -377,6 +385,15 @@ impl Rules for Ls {
                 if paths.is_empty() { paths.push(String::from(".")); }
                 self.multi = paths.len() > 1;
                 self.stat_queue = paths.into();
+                let sort = match self.sort_by {
+                    SortBy::Name => "name",
+                    SortBy::Size => "size",
+                    SortBy::Time => "time",
+                    SortBy::Ext => "ext",
+                    SortBy::Unsorted => "unsorted",
+                };
+                let row = proto::record(&[("sort", Value::Text(String::from(sort))), ("reverse", Value::Int(self.reverse.into()))]);
+                self.out().emit(CONTEXT, &row);
             }
             "request_stat" => {
                 self.current = self.stat_queue.pop_front().unwrap_or_default();
@@ -390,11 +407,9 @@ impl Rules for Ls {
                 if e.kind == DIR && !self.dir_only {
                     self.list_queue.push_back((p, e));
                 } else {
-                    self.file_items.push(LsEntry { name: p.clone(), full_path: p, entry: e, link_target: None });
-                    let idx = self.file_items.len() - 1;
-                    if self.long && self.file_items[idx].entry.kind == SYMLINK_KIND {
-                        self.readlink_queue.push_back((usize::MAX, idx, self.file_items[idx].full_path.clone()));
-                    }
+                    self.has_files = true;
+                    let row = self.record(0, &p, &p, &e);
+                    self.out().emit(CONTEXT, &row);
                 }
             }
             "fail_stat" => {
@@ -408,38 +423,36 @@ impl Rules for Ls {
             }
             "observe_list" => {
                 let (dir, dir_entry) = self.current_dir.take().unwrap();
-                let mut items = Vec::new();
+                self.section += 1;
+                let section = self.section;
+                let mut rows = Vec::new();
+                if self.multi || self.recursive || self.has_files {
+                    rows.push(Self::heading(section, &dir));
+                }
                 if self.dots == DotMode::All {
-                    let mut dot = dir_entry.clone();
-                    dot.name = String::from(".");
-                    items.push(LsEntry { name: String::from("."), full_path: dir.clone(), entry: dot, link_target: None });
-                    let mut dotdot = dir_entry;
-                    dotdot.name = String::from("..");
-                    items.push(LsEntry { name: String::from(".."), full_path: dir.clone(), entry: dotdot, link_target: None });
+                    rows.push(self.record(section, ".", &dir, &dir_entry));
+                    rows.push(self.record(section, "..", &dir, &dir_entry));
                 }
                 let mut subdirs = Vec::new();
                 for e in proto::entries(event.data) {
                     if e.name.starts_with('.') && self.dots == DotMode::Normal { continue }
                     let full = join_path(&dir, &e.name);
+                    rows.push(self.record(section, &e.name, &full, &e));
                     if self.recursive && e.kind == DIR {
-                        subdirs.push((full.clone(), e.clone()));
+                        subdirs.push((full, e));
                     }
-                    items.push(LsEntry { name: e.name.clone(), full_path: full, entry: e, link_target: None });
                 }
                 subdirs.sort_by(|a, b| a.0.cmp(&b.0));
                 for sd in subdirs.into_iter().rev() { self.list_queue.push_front(sd); }
-                let header = if self.multi || self.recursive || !self.file_items.is_empty() { Some(dir) } else { None };
-                let sec_idx = self.sections.len();
-                self.queue_readlinks_for(sec_idx, &items);
-                self.sections.push(Section { header, items });
+                for row in rows { self.out().emit(CONTEXT, &row); }
             }
             "fail_list" => {
                 let (dir, _) = self.current_dir.take().unwrap();
                 self.fail(&concat(&["cannot open directory '", &dir, "': ", &err_msg(event.data, 0)]));
             }
             "request_readlink" => {
-                let (sec_idx, item_idx, path) = self.readlink_queue.pop_front().unwrap();
-                self.current_link = Some((sec_idx, item_idx));
+                let (seq, path) = self.readlink_queue.pop_front().unwrap();
+                self.current_link = seq;
                 self.out().text(READLINK, &path);
             }
             "record_link" => {
@@ -448,23 +461,34 @@ impl Rules for Ls {
                 } else {
                     String::new()
                 };
-                let (sec_idx, item_idx) = self.current_link.take().unwrap();
-                if sec_idx == usize::MAX {
-                    self.file_items[item_idx].link_target = Some(target);
-                } else {
-                    self.sections[sec_idx].items[item_idx].link_target = Some(target);
-                }
+                let row = proto::record(&[("seq", Value::Int(self.current_link)), ("target", Value::Text(target))]);
+                self.out().emit(CONTEXT, &row);
             }
-            "print_section" => {
+            "print_listing" => {
                 self.ready_to_print = true;
-                if !self.file_items.is_empty() {
-                    let mut files = core::mem::take(&mut self.file_items);
-                    self.emit_items(None, &mut files);
+                let mut out = String::new();
+                let mut section = -1;
+                for Delta { row, .. } in proto::deltas(event.data).into_iter().filter(|d| !d.gone) {
+                    let Some(l) = Line::of(&row) else { continue };
+                    if l.section != section {
+                        if section >= 0 { out.push('\n'); }
+                        section = l.section;
+                    }
+                    if l.rank == 0 {
+                        out.push_str(&l.name);
+                        out.push_str(":\n");
+                    } else if self.long {
+                        out.push_str(&self.format_long_line(&l));
+                    } else {
+                        if self.inode {
+                            out.push_str(&pad_left_space(&decimal(l.ino), l.ino_w));
+                            out.push(' ');
+                        }
+                        out.push_str(&self.display_name(&l, true));
+                        out.push('\n');
+                    }
                 }
-                let sections = core::mem::take(&mut self.sections);
-                for mut sec in sections {
-                    self.emit_items(sec.header.as_deref(), &mut sec.items);
-                }
+                if !out.is_empty() { self.out().text(STDOUT, &out); }
             }
             "finish" => {
                 let code = self.failed as u8;

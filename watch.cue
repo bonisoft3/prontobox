@@ -22,6 +22,7 @@ watch: pronto.#Machine & {
 				done:    {target: "running", actions: "deliver"}
 				data:    {target: "running", actions: "deliver"}
 				entries: {target: "running", actions: "deliver"}
+				delta:   {target: "running", actions: "deliver"}
 				error:   {target: "running", actions: "deliver"}
 				stdin:   {target: "running", actions: "deliver"}
 			}
@@ -30,7 +31,7 @@ watch: pronto.#Machine & {
 		}
 	}
 	setup: _setup & {
-		types: events: {start: _, done: _, data: _, entries: _, error: _, stdin: _, tick: _}
+		types: events: {start: _, done: _, data: _, entries: _, error: _, stdin: _, tick: _, delta: _}
 		delays: interval: "interval_ms"
 		guards: {failed: _, needs_host: _, should_wait: _}
 		actions: {parse: _, start: _, emit_request: _, finish: _, deliver: _, schedule_next: _, resume_next: _}
