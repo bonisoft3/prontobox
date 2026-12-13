@@ -25,7 +25,7 @@ deps: {
 		default: true
 	}
 	"github.com/bonisoft3/pronto@v1": {
-		v:       "v1.44.1"
+		v:       "v1.45.1"
 		default: true
 	}
 	"github.com/bonisoft3/sayt@v0": {
