@@ -13,23 +13,23 @@ source: {
 
 deps: {
 	"github.com/bonisoft3/bayt@v0": {
-		v:       "v0.82.0"
+		v:       "v0.89.0"
 		default: true
 	}
 	"github.com/bonisoft3/mecha@v0": {
-		v:       "v0.61.0"
+		v:       "v0.74.0"
 		default: true
 	}
 	"github.com/bonisoft3/omnishell@v0": {
-		v:       "v0.61.0"
+		v:       "v0.74.0"
 		default: true
 	}
 	"github.com/bonisoft3/pronto@v1": {
-		v:       "v1.46.1"
+		v:       "v1.58.1"
 		default: true
 	}
 	"github.com/bonisoft3/sayt@v0": {
-		v:       "v0.52.1"
+		v:       "v0.55.0"
 		default: true
 	}
 }

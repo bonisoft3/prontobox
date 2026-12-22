@@ -21,7 +21,7 @@ say:
         cmds:
         - do: mise exec -- cue vet ./...
   self:
-    version: v0.52.1
+    version: v0.55.0
   build:
     do: >-
       deno run -A --config ((^mise where github:bonisoft3/pronto | str trim) | path

@@ -1,5 +1,17 @@
 {
   "activate": "mise x --",
+  "bake": {
+    "platforms": [],
+    "tags": [],
+    "args": {},
+    "cache": {
+      "type": "registry",
+      "registry": "registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}",
+      "scope": "prontobox-bake-cache-v1",
+      "from": [],
+      "to": []
+    }
+  },
   "compose": {
     "includes": [
       "monorepo/${MONOREPO_COMPOSE_MODE:-docker-image}.yaml"
@@ -145,7 +157,7 @@
           }
         },
         "self": {
-          "version": "v0.52.1"
+          "version": "v0.55.0"
         },
         "build": {
           "do": "deno run -A --config ((^mise where github:bonisoft3/pronto | str trim) | path join deno.json) --lock ((^mise where github:bonisoft3/pronto | str trim) | path join deno.lock) --frozen ((^mise where github:bonisoft3/pronto | str trim) | path join cli/build.ts) ."
@@ -351,6 +363,20 @@
         "incremental": true,
         "preconditions": []
       },
+      "bake": {
+        "platforms": [],
+        "tags": [],
+        "args": {},
+        "cache": {
+          "from": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-setup",
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-setup"
+          ],
+          "to": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-setup,mode=min,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3"
+          ]
+        }
+      },
       "cmds": [
         {
           "name": "builtin",
@@ -487,6 +513,20 @@
         "incremental": true,
         "preconditions": []
       },
+      "bake": {
+        "platforms": [],
+        "tags": [],
+        "args": {},
+        "cache": {
+          "from": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-generate",
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-generate"
+          ],
+          "to": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-generate,mode=min,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3"
+          ]
+        }
+      },
       "cmds": [
         {
           "name": "builtin",
@@ -514,6 +554,20 @@
       "project": "prontobox",
       "dir": ".",
       "activate": "mise x --",
+      "bake": {
+        "platforms": [],
+        "tags": [],
+        "args": {},
+        "cache": {
+          "from": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-lint",
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-lint"
+          ],
+          "to": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-lint,mode=min,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3"
+          ]
+        }
+      },
       "cache": {
         "full": false,
         "similar": false
@@ -727,6 +781,20 @@
           "isDefault": true
         }
       },
+      "bake": {
+        "platforms": [],
+        "tags": [],
+        "args": {},
+        "cache": {
+          "from": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-build",
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-build"
+          ],
+          "to": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-build,mode=min,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3"
+          ]
+        }
+      },
       "cmds": [
         {
           "name": "builtin",
@@ -850,6 +918,20 @@
           "isDefault": true
         }
       },
+      "bake": {
+        "platforms": [],
+        "tags": [],
+        "args": {},
+        "cache": {
+          "from": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-test",
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-test"
+          ],
+          "to": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-test,mode=min,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3"
+          ]
+        }
+      },
       "cmds": [
         {
           "name": "builtin",
@@ -911,6 +993,20 @@
         "incremental": false,
         "run": "always",
         "preconditions": []
+      },
+      "bake": {
+        "platforms": [],
+        "tags": [],
+        "args": {},
+        "cache": {
+          "from": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-launch-action",
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-launch-action"
+          ],
+          "to": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-launch-action,mode=min,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3"
+          ]
+        }
       },
       "cmds": [
         {
@@ -1001,9 +1097,17 @@
         "secrets": {},
         "extra_hosts": [],
         "epilogue": [
-          "RUN mkdir -p /opt/prontobox/bin /work && cp -a dist/linux-*/* /opt/prontobox/bin/ && ln -sf /opt/prontobox/bin/prontobox /usr/local/bin/prontobox",
+          "RUN mkdir -p /opt/prontobox/bin /work && cp -a dist/linux-*/* /opt/prontobox/bin/ && ln -sf /opt/prontobox/bin/prontobox /usr/local/bin/prontobox && chown 65534:65534 /work",
           "WORKDIR /work"
         ],
+        "user": {
+          "name": "nobody",
+          "gid": 65534,
+          "group": "nobody",
+          "uid": 65534,
+          "chown": "65534:65534",
+          "user": "65534:65534"
+        },
         "copy": [],
         "defaultCopy": null,
         "cmd": [
@@ -1069,6 +1173,20 @@
             "verify": [],
             "portForward": []
           }
+        }
+      },
+      "bake": {
+        "platforms": [],
+        "tags": [],
+        "args": {},
+        "cache": {
+          "from": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-launch",
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-launch"
+          ],
+          "to": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-launch,mode=min,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3"
+          ]
         }
       },
       "cmds": [
@@ -1187,10 +1305,24 @@
       },
       "taskfile": {
         "run": "once",
-        "incremental": false,
+        "incremental": true,
         "preconditions": []
       },
       "visibility": "internal",
+      "bake": {
+        "platforms": [],
+        "tags": [],
+        "args": {},
+        "cache": {
+          "from": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-integrate",
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-integrate"
+          ],
+          "to": [
+            "type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:prontobox-bake-cache-v1-${CACHE_SCOPE:-unscoped}-integrate,mode=min,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3"
+          ]
+        }
+      },
       "cmds": [
         {
           "name": "builtin",
@@ -1206,8 +1338,8 @@
         }
       ],
       "cache": {
-        "full": false,
         "remote": "none",
+        "full": false,
         "similar": false
       }
     }
